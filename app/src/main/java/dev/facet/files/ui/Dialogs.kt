@@ -1,0 +1,195 @@
+package dev.facet.files.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import dev.facet.files.FilesViewModel
+import dev.facet.files.Operation
+import dev.facet.files.core.Conflict
+import dev.facet.files.core.Entry
+import dev.facet.files.core.Native
+import dev.facet.files.core.formatSize
+import dev.facet.files.core.withJob
+import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
+
+sealed interface BrowserDialog {
+    data object Create : BrowserDialog
+    data object PasteConflict : BrowserDialog
+    data class Rename(val entry: Entry) : BrowserDialog
+    data class Delete(val paths: List<String>) : BrowserDialog
+    data class Compress(val paths: List<String>) : BrowserDialog
+    data class Properties(val entry: Entry) : BrowserDialog
+}
+
+@Composable
+fun BrowserDialogs(model: FilesViewModel, dialog: BrowserDialog, close: () -> Unit) {
+    when (dialog) {
+        BrowserDialog.Create -> {
+            var name by remember { mutableStateOf("") }
+            fun create(isDir: Boolean) {
+                model.create(name, isDir)
+                close()
+            }
+            AlertDialog(
+                onDismissRequest = close,
+                title = { Text("New") },
+                text = { OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true) },
+                confirmButton = {
+                    Row {
+                        TextButton(onClick = { create(false) }, enabled = name.isNotBlank()) { Text("File") }
+                        TextButton(onClick = { create(true) }, enabled = name.isNotBlank()) { Text("Folder") }
+                    }
+                },
+                dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+            )
+        }
+
+        is BrowserDialog.Rename -> NameDialog("Rename", dialog.entry.name, close) {
+            model.rename(dialog.entry.path, it)
+        }
+
+        is BrowserDialog.Compress -> {
+            val base = dialog.paths.singleOrNull()?.let { File(it).nameWithoutExtension } ?: "archive"
+            NameDialog("Compress to", "$base.zip", close) { model.compress(dialog.paths, it) }
+        }
+
+        is BrowserDialog.Delete -> AlertDialog(
+            onDismissRequest = close,
+            title = { Text("Delete permanently?") },
+            text = {
+                val what = dialog.paths.singleOrNull()?.let { "\"${File(it).name}\"" } ?: "${dialog.paths.size} items"
+                Text("$what will be deleted. There is no trash and this cannot be undone.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.delete(dialog.paths)
+                    close()
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+        )
+
+        BrowserDialog.PasteConflict -> {
+            fun paste(conflict: Conflict) {
+                model.paste(conflict)
+                close()
+            }
+            AlertDialog(
+                onDismissRequest = close,
+                title = { Text("Some names already exist") },
+                text = {
+                    Column {
+                        TextButton(onClick = { paste(Conflict.KEEP_BOTH) }) { Text("Keep both") }
+                        TextButton(onClick = { paste(Conflict.OVERWRITE) }) { Text("Replace files, merge folders") }
+                        TextButton(onClick = { paste(Conflict.SKIP) }) { Text("Skip existing files") }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+            )
+        }
+
+        is BrowserDialog.Properties -> PropertiesDialog(dialog.entry, close)
+    }
+}
+
+@Composable
+private fun NameDialog(title: String, initial: String, close: () -> Unit, submit: (String) -> Unit) {
+    var name by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(title) },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true) },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = {
+                    submit(name)
+                    close()
+                },
+            ) { Text("OK") }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+    )
+}
+
+private suspend fun attempt(block: suspend () -> String): String = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    e.message ?: "Unavailable"
+}
+
+/** Closing the dialog cancels the coroutines, and with them the native jobs. */
+@Composable
+private fun PropertiesDialog(entry: Entry, close: () -> Unit) {
+    val size by produceState("Calculating…", entry.path) {
+        value = attempt {
+            val (bytes, files, folders) = withJob { Native.stats(entry.path, it) }
+            formatSize(bytes) + if (entry.isDir) " in $files files, $folders folders" else " ($bytes bytes)"
+        }
+    }
+    var wantHash by remember { mutableStateOf(false) }
+    val hash by produceState<String?>(null, wantHash) {
+        if (wantHash) {
+            value = "Calculating…"
+            value = attempt { withJob { Native.sha256(entry.path, it) } }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(entry.name) },
+        text = {
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Location: ${File(entry.path).parent}")
+                    Text("Size: $size")
+                    Text("Modified: ${formatDate(entry.modified)}")
+                    hash?.let { Text("SHA-256: $it") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Close") } },
+        dismissButton = {
+            if (!entry.isDir && !wantHash) TextButton(onClick = { wantHash = true }) { Text("SHA-256") }
+        },
+    )
+}
+
+@Composable
+fun ProgressDialog(operation: Operation, cancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text(operation.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (operation.total > 0) {
+                    val fraction = (operation.done.toFloat() / operation.total).coerceIn(0f, 1f)
+                    LinearProgressIndicator(progress = { fraction }, Modifier.fillMaxWidth())
+                    Text("${formatSize(operation.done)} of ${formatSize(operation.total)}")
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("${operation.items} items")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+    )
+}

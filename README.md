@@ -1,1 +1,37 @@
-# Faceit
+# Facet
+
+An Android file manager with a Kotlin + Jetpack Compose UI and a Rust file engine.
+Its feature set is inspired by [Prism File Explorer](https://github.com/Raival-e/Prism-File-Explorer);
+the code is written from scratch (Prism is GPLv3 and none of it is used here).
+
+## Features
+- Tabs, breadcrumbs, list and grid views, image thumbnails, bookmarks
+- Sorting (name, size, date, type), hidden files toggle
+- Copy, move, delete, rename, create, with progress, cancel and conflict choices
+- Recursive search, largest-files finder, storage usage
+- ZIP browse, extract and create
+- Properties with folder size and SHA-256
+- Image viewer, small-text editor, open with and share
+
+## Not included (yet)
+Built-in audio, video and PDF viewers (files open in other apps), syntax highlighting,
+an app/APK manager, a trash bin, and a foreground service: a long copy can be stopped
+by Android if the app stays in the background.
+
+## Build
+
+**On GitHub:** push this folder to a repository. The *Build APK* workflow runs the
+Rust tests and uploads `facet-debug-apk` as an artifact.
+
+**Locally:** install JDK 17, the Android SDK (platform 35, NDK 27.2.12479018) and Rust, then:
+
+    rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+    cargo install cargo-ndk
+    ./gradlew assembleDebug
+
+Set `ANDROID_HOME` or `sdk.dir` in `local.properties`.
+
+## Layout
+    rust/src/{list,ops,archive,job}.rs   engine (plain Rust, tested in rust/tests)
+    rust/src/jni_api.rs                  JNI boundary
+    app/src/main/java/dev/facet/files/   core/ (bridge), ViewModel, ui/

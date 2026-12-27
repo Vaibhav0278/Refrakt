@@ -1,0 +1,331 @@
+//! JNI bindings for `dev.facet.files.core.Native`.
+//!
+//! Entry lists cross the boundary as one byte array (big-endian, decoded by
+//! `Codec.kt`) to avoid a JNI call per field. Jobs are referenced by id, never
+//! by pointer, so a stale id from Java cannot corrupt memory.
+
+use std::collections::HashMap;
+use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use jni::objects::{JClass, JObjectArray, JString};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jlongArray, jstring};
+use jni::JNIEnv;
+
+use crate::job::Job;
+use crate::list::{Entry, SortKey};
+use crate::ops::Conflict;
+use crate::{archive, list, ops};
+
+static JOBS: LazyLock<Mutex<HashMap<i64, Arc<Job>>>> = LazyLock::new(Default::default);
+static NEXT_JOB: AtomicI64 = AtomicI64::new(1);
+
+fn job(id: jlong) -> Arc<Job> {
+    JOBS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Turns Rust errors and panics into Java exceptions.
+fn guard<'l, T>(
+    env: &mut JNIEnv<'l>,
+    fallback: T,
+    body: impl FnOnce(&mut JNIEnv<'l>) -> io::Result<T>,
+) -> T {
+    let (class, message) = match catch_unwind(AssertUnwindSafe(|| body(env))) {
+        Ok(Ok(value)) => return value,
+        Ok(Err(e)) if e.to_string() == crate::job::CANCELLED => {
+            ("java/util/concurrent/CancellationException", e.to_string())
+        }
+        Ok(Err(e)) => ("java/io/IOException", e.to_string()),
+        Err(_) => (
+            "java/lang/IllegalStateException",
+            "Native engine failure".to_owned(),
+        ),
+    };
+    if !env.exception_check().unwrap_or(true) {
+        let _ = env.throw_new(class, message);
+    }
+    fallback
+}
+
+fn java_error(e: jni::errors::Error) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+fn string(env: &mut JNIEnv, s: &JString) -> io::Result<String> {
+    Ok(env.get_string(s).map_err(java_error)?.into())
+}
+
+fn path(env: &mut JNIEnv, s: &JString) -> io::Result<PathBuf> {
+    string(env, s).map(PathBuf::from)
+}
+
+fn paths(env: &mut JNIEnv, array: &JObjectArray) -> io::Result<Vec<PathBuf>> {
+    let len = env.get_array_length(array).map_err(java_error)?;
+    (0..len)
+        .map(|i| {
+            let item = env.get_object_array_element(array, i).map_err(java_error)?;
+            let item = JString::from(item);
+            let result = path(env, &item);
+            // Large selections would otherwise overflow the local ref table.
+            env.delete_local_ref(item).map_err(java_error)?;
+            result
+        })
+        .collect()
+}
+
+fn java_string(env: &mut JNIEnv, s: &str) -> io::Result<jstring> {
+    Ok(env.new_string(s).map_err(java_error)?.into_raw())
+}
+
+fn encode(env: &mut JNIEnv, entries: &[Entry]) -> io::Result<jbyteArray> {
+    let mut out = Vec::with_capacity(entries.len() * 128 + 4);
+    out.extend((entries.len() as u32).to_be_bytes());
+    for e in entries {
+        for text in [&e.path, &e.name] {
+            out.extend((text.len() as u32).to_be_bytes());
+            out.extend(text.as_bytes());
+        }
+        out.push(e.is_dir as u8);
+        out.extend(e.size.to_be_bytes());
+        out.extend(e.modified_ms.to_be_bytes());
+    }
+    Ok(env
+        .byte_array_from_slice(&out)
+        .map_err(java_error)?
+        .into_raw())
+}
+
+fn longs(env: &mut JNIEnv, values: &[i64]) -> io::Result<jlongArray> {
+    let array = env
+        .new_long_array(values.len() as i32)
+        .map_err(java_error)?;
+    env.set_long_array_region(&array, 0, values)
+        .map_err(java_error)?;
+    Ok(array.into_raw())
+}
+
+/// Declares a `Java_dev_facet_files_core_Native_*` function wrapped in `guard`.
+macro_rules! native {
+    ($name:ident($env:ident $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty, $fallback:expr, $body:block) => {
+        #[no_mangle]
+        pub extern "system" fn $name<'l>(mut env: JNIEnv<'l>, _class: JClass<'l> $(, $arg: $ty)*) -> $ret {
+            guard(&mut env, $fallback, |$env| $body)
+        }
+    };
+}
+
+native!(Java_dev_facet_files_core_Native_jobNew(_env) -> jlong, 0, {
+    let id = NEXT_JOB.fetch_add(1, Relaxed);
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::default());
+    Ok(id)
+});
+
+native!(
+    Java_dev_facet_files_core_Native_jobCancel(_env, id: jlong) -> (),
+    (),
+    {
+        job(id).cancel();
+        Ok(())
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_jobFree(_env, id: jlong) -> (),
+    (),
+    {
+        JOBS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        Ok(())
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_jobProgress(env, id: jlong) -> jlongArray,
+    std::ptr::null_mut(),
+    {
+        let j = job(id);
+        longs(
+            env,
+            &[
+                j.done_bytes.load(Relaxed) as i64,
+                j.total_bytes.load(Relaxed) as i64,
+                j.done_items.load(Relaxed) as i64,
+            ],
+        )
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_list(
+        env,
+        dir: JString<'l>,
+        sort: jint,
+        ascending: jboolean,
+        hidden: jboolean,
+    ) -> jbyteArray,
+    std::ptr::null_mut(),
+    {
+        let dir = path(env, &dir)?;
+        let found = list::list(&dir, SortKey::from_code(sort), ascending != 0, hidden != 0)?;
+        encode(env, &found)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_search(
+        env,
+        root: JString<'l>,
+        query: JString<'l>,
+        hidden: jboolean,
+        limit: jint,
+        id: jlong,
+    ) -> jbyteArray,
+    std::ptr::null_mut(),
+    {
+        let root = path(env, &root)?;
+        let query = string(env, &query)?;
+        let found = list::search(&root, &query, hidden != 0, limit.max(0) as usize, &job(id))?;
+        encode(env, &found)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_largestFiles(
+        env,
+        root: JString<'l>,
+        limit: jint,
+        id: jlong,
+    ) -> jbyteArray,
+    std::ptr::null_mut(),
+    {
+        let root = path(env, &root)?;
+        let found = list::largest_files(&root, limit.max(0) as usize, &job(id))?;
+        encode(env, &found)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_stats(env, target: JString<'l>, id: jlong) -> jlongArray,
+    std::ptr::null_mut(),
+    {
+        let target = path(env, &target)?;
+        let s = list::stats(&target, &job(id))?;
+        longs(env, &[s.bytes as i64, s.files as i64, s.folders as i64])
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_sha256(env, file: JString<'l>, id: jlong) -> jstring,
+    std::ptr::null_mut(),
+    {
+        let file = path(env, &file)?;
+        let digest = list::sha256(&file, &job(id))?;
+        java_string(env, &digest)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_create(
+        env,
+        parent: JString<'l>,
+        name: JString<'l>,
+        is_dir: jboolean,
+    ) -> (),
+    (),
+    {
+        let parent = path(env, &parent)?;
+        let name = string(env, &name)?;
+        ops::create(&parent, &name, is_dir != 0)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_rename(env, target: JString<'l>, name: JString<'l>) -> (),
+    (),
+    {
+        let target = path(env, &target)?;
+        let name = string(env, &name)?;
+        ops::rename(&target, &name)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_delete(env, targets: JObjectArray<'l>, id: jlong) -> (),
+    (),
+    {
+        let targets = paths(env, &targets)?;
+        ops::delete(&targets, &job(id))
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_transfer(
+        env,
+        sources: JObjectArray<'l>,
+        dest: JString<'l>,
+        moving: jboolean,
+        conflict: jint,
+        id: jlong,
+    ) -> jlong,
+    0,
+    {
+        let sources = paths(env, &sources)?;
+        let dest = path(env, &dest)?;
+        let skipped = ops::transfer(
+            &sources,
+            &dest,
+            moving != 0,
+            Conflict::from_code(conflict),
+            &job(id),
+        )?;
+        Ok(skipped as jlong)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_zipEntries(env, file: JString<'l>) -> jbyteArray,
+    std::ptr::null_mut(),
+    {
+        let file = path(env, &file)?;
+        let found = archive::entries(&file)?;
+        encode(env, &found)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_extract(
+        env,
+        file: JString<'l>,
+        parent: JString<'l>,
+        id: jlong,
+    ) -> jstring,
+    std::ptr::null_mut(),
+    {
+        let file = path(env, &file)?;
+        let parent = path(env, &parent)?;
+        let out = archive::extract(&file, Path::new(&parent), &job(id))?;
+        java_string(env, &out.to_string_lossy())
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_compress(
+        env,
+        sources: JObjectArray<'l>,
+        output: JString<'l>,
+        id: jlong,
+    ) -> jstring,
+    std::ptr::null_mut(),
+    {
+        let sources = paths(env, &sources)?;
+        let output = path(env, &output)?;
+        let out = archive::compress(&sources, &output, &job(id))?;
+        java_string(env, &out.to_string_lossy())
+    }
+);
