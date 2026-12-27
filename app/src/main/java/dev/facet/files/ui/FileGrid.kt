@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
@@ -107,7 +106,7 @@ fun FileGrid(
                     clicks.background(background).then(outline).padding(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    EntryIcon(entry, 72.dp, selected, badge)
+                    EntryIcon(entry, 84.dp, selected, badge)
                     Text(
                         entry.name,
                         Modifier.fillMaxWidth(),
@@ -121,7 +120,7 @@ fun FileGrid(
                 ListItem(
                     modifier = clicks.then(outline),
                     colors = ListItemDefaults.colors(containerColor = background),
-                    leadingContent = { EntryIcon(entry, 44.dp, selected, badge) },
+                    leadingContent = { EntryIcon(entry, 52.dp, selected, badge) },
                     headlineContent = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text(subtitle(entry), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
@@ -172,6 +171,7 @@ private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: FolderBa
                 Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
                 contentScale = ContentScale.Crop,
             )
+            entry.isDir -> FolderArt(size, badge?.color ?: MaterialTheme.colorScheme.primary, badge?.icon)
             else -> Icon(
                 when (entry.kind) {
                     FileKind.FOLDER -> Icons.Rounded.Folder
@@ -196,13 +196,6 @@ private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: FolderBa
                     FileKind.OTHER -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
-        }
-        if (badge != null && !selected) {
-            Box(
-                Modifier.align(Alignment.BottomEnd).size(size * 0.48f)
-                    .background(MaterialTheme.colorScheme.surface, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) { Icon(badge.icon, null, Modifier.fillMaxSize(0.8f), badge.color) }
         }
     }
 }
