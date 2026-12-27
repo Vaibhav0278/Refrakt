@@ -61,7 +61,11 @@ private class PdfDocument(path: String) {
 
     /** Null once the viewer has been closed. */
     fun render(index: Int, width: Int): Bitmap? = synchronized(PdfLock) {
-        if (closed) return null renderer.openPage(index).use { page ->
+        if (closed) null else drawPage(index, width)
+    }
+
+    private fun drawPage(index: Int, width: Int): Bitmap =
+        renderer.openPage(index).use { page ->
             val height = (width.toLong() * page.height / page.width).toInt().coerceIn(1, width * 4)
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             // Pages are transparent where nothing is drawn.
@@ -69,7 +73,6 @@ private class PdfDocument(path: String) {
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             bitmap
         }
-    }
 
     fun close() = synchronized(PdfLock) {
         if (!closed) {
