@@ -16,25 +16,37 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 
 /** A folder with two sheets peeking out and an optional symbol at its bottom right. */
 @Composable
-fun FolderArt(size: Dp, glyph: ImageVector?, modifier: Modifier = Modifier) {
+fun FolderArt(
+    size: Dp,
+    glyph: ImageVector?,
+    modifier: Modifier = Modifier,
+    color: Color? = LocalAppearance.current.folderColor,
+) {
     val palette = LocalLightScheme.current
-    val color = palette.primary
+    val body = color ?: palette.primary
+    // Keep the symbol readable on whatever color was picked.
+    val ink = when {
+        color == null -> palette.onPrimary
+        color.luminance() > 0.4f -> Color(0xFF1A1C20)
+        else -> Color.White
+    }
     Box(modifier.size(size)) {
         Canvas(Modifier.size(size)) {
             // Draw on a 100 x 100 grid, stretched to the icon's size.
-            scale(this.size.width / 100f, pivot = Offset.Zero) { drawFolder(color) }
+            scale(this.size.width / 100f, pivot = Offset.Zero) { drawFolder(body) }
         }
         if (glyph != null) {
             Icon(
                 glyph,
                 null,
                 Modifier.offset(x = size * 0.56f, y = size * 0.54f).size(size * 0.34f),
-                palette.onPrimary,
+                ink,
             )
         }
     }

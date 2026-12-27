@@ -114,6 +114,56 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<()> {
     fs::rename(path, target)
 }
 
+/// Renames several items at once, all or nothing. Items first move to temporary
+/// names, so swapping or shifting names works and nothing is ever overwritten.
+pub fn rename_many(items: &[(PathBuf, String)]) -> io::Result<()> {
+    let mut targets = Vec::with_capacity(items.len());
+    let mut seen = std::collections::HashSet::new();
+    for (path, name) in items {
+        validate_name(name)?;
+        fs::symlink_metadata(path)?;
+        let target = path.with_file_name(name);
+        // Shared storage ignores case, so "A" and "a" are the same name.
+        if !seen.insert(target.to_string_lossy().to_lowercase()) {
+            return Err(error(
+                io::ErrorKind::AlreadyExists,
+                format!("Two items would be named \"{name}\""),
+            ));
+        }
+        targets.push(target);
+    }
+
+    // Every completed rename, so that a failure can be undone in reverse.
+    let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let result = (|| {
+        let mut staged = Vec::with_capacity(items.len());
+        for (path, _) in items {
+            let temp = staging_path(path);
+            fs::rename(path, &temp)?;
+            done.push((path.clone(), temp.clone()));
+            staged.push(temp);
+        }
+        for (temp, target) in staged.iter().zip(&targets) {
+            if exists(target) {
+                let name = target.file_name().unwrap_or_default().to_string_lossy();
+                return Err(error(
+                    io::ErrorKind::AlreadyExists,
+                    format!("\"{name}\" already exists"),
+                ));
+            }
+            fs::rename(temp, target)?;
+            done.push((temp.clone(), target.clone()));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for (from, to) in done.iter().rev() {
+            let _ = fs::rename(to, from);
+        }
+    }
+    result
+}
+
 /// Deletes without following symlinks.
 pub fn delete(paths: &[PathBuf], job: &Job) -> io::Result<()> {
     fn remove(path: &Path, job: &Job) -> io::Result<()> {

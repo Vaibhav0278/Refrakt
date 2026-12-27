@@ -3,21 +3,28 @@ package dev.facet.files
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.facet.files.ui.Appearance
 import dev.facet.files.ui.FacetApp
 import dev.facet.files.ui.FacetTheme
+import dev.facet.files.ui.LocalAppearance
 import dev.facet.files.ui.PermissionScreen
 
 class MainActivity : ComponentActivity() {
@@ -37,8 +44,25 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            FacetTheme {
-                if (granted) FacetApp(model) else PermissionScreen(::requestAccess)
+            val dark = when (model.themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            // The status and navigation bar icons must follow the app's theme, not the phone's.
+            LaunchedEffect(dark) {
+                val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+                enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+            }
+            val appearance = Appearance(
+                folderColor = model.folderColor?.let { androidx.compose.ui.graphics.Color(it) },
+                iconScale = model.iconScale,
+                haptics = model.hapticsEnabled,
+            )
+            CompositionLocalProvider(LocalAppearance provides appearance) {
+                FacetTheme(dark) {
+                    if (granted) FacetApp(model) else PermissionScreen(::requestAccess)
+                }
             }
         }
     }

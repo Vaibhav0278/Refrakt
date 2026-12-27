@@ -1,7 +1,6 @@
 package dev.facet.files.ui
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -28,8 +27,7 @@ object Accent {
 val LocalLightScheme = staticCompositionLocalOf { lightColorScheme() }
 
 @Composable
-fun FacetTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun FacetTheme(dark: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val dynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val light =

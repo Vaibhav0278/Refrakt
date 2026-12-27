@@ -21,6 +21,8 @@ object Native {
 
     @JvmStatic external fun create(parent: String, name: String, isDir: Boolean)
     @JvmStatic external fun rename(path: String, name: String)
+    /** Renames all of them or none. */
+    @JvmStatic external fun renameMany(paths: Array<String>, names: Array<String>)
     @JvmStatic external fun delete(paths: Array<String>, job: Long)
     /** Returns the number of skipped items. */
     @JvmStatic external fun transfer(sources: Array<String>, dest: String, moving: Boolean, conflict: Int, job: Long): Long

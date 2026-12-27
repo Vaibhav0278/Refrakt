@@ -11,10 +11,12 @@ the code is written from scratch (Prism is GPLv3 and none of it is used here).
 - Recursive search, largest-files finder, storage usage
 - ZIP browse, extract and create
 - Properties with folder size and SHA-256
-- Image viewer, small-text editor, open with and share
+- Image and PDF viewers, small-text editor, open with and share
+- Batch rename (numbering, find and replace, prefix and suffix)
+- Settings: theme, icon size, folder color wheel, vibration
 
 ## Not included (yet)
-Built-in audio, video and PDF viewers (files open in other apps), syntax highlighting,
+Built-in audio and video players (files open in other apps), syntax highlighting,
 an app/APK manager, a trash bin, and a foreground service: a long copy can be stopped
 by Android if the app stays in the background.
 

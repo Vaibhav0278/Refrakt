@@ -17,7 +17,7 @@ enum class SortKey(val label: String) { NAME("Name"), SIZE("Size"), MODIFIED("Da
 
 enum class Conflict { KEEP_BOTH, OVERWRITE, SKIP }
 
-enum class FileKind { FOLDER, IMAGE, VIDEO, AUDIO, TEXT, ARCHIVE, APK, OTHER }
+enum class FileKind { FOLDER, IMAGE, VIDEO, AUDIO, TEXT, ARCHIVE, APK, PDF, OTHER }
 
 private val kinds: Map<String, FileKind> = buildMap {
     fun add(kind: FileKind, list: String) = list.split(' ').forEach { put(it, kind) }
@@ -27,6 +27,7 @@ private val kinds: Map<String, FileKind> = buildMap {
     add(FileKind.TEXT, "txt md log json xml yml yaml toml ini conf properties csv kt kts java rs c h cpp py js ts html css sh gradle")
     add(FileKind.ARCHIVE, "zip jar")
     add(FileKind.APK, "apk")
+    add(FileKind.PDF, "pdf")
 }
 
 val Entry.kind: FileKind

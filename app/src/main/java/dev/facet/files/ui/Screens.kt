@@ -251,7 +251,7 @@ private fun ShortcutItem(shortcut: Shortcut, grid: Boolean, haptics: Haptics) {
 }
 
 @Composable
-private fun Header(text: String) {
+fun Header(text: String) {
     Text(
         text,
         Modifier.padding(start = 4.dp, top = 8.dp),
@@ -262,7 +262,7 @@ private fun Header(text: String) {
 
 /** A full-screen page with a back button. */
 @Composable
-private fun Page(
+fun Page(
     title: String,
     onBack: () -> Unit,
     actions: @Composable () -> Unit = {},

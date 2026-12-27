@@ -256,6 +256,30 @@ native!(
 );
 
 native!(
+    Java_dev_facet_files_core_Native_renameMany(
+        env,
+        targets: JObjectArray<'l>,
+        names: JObjectArray<'l>,
+    ) -> (),
+    (),
+    {
+        let targets = paths(env, &targets)?;
+        let names = paths(env, &names)?;
+        if targets.len() != names.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Names do not match the selection",
+            ));
+        }
+        let items: Vec<_> = targets
+            .into_iter()
+            .zip(names.into_iter().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        ops::rename_many(&items)
+    }
+);
+
+native!(
     Java_dev_facet_files_core_Native_delete(env, targets: JObjectArray<'l>, id: jlong) -> (),
     (),
     {

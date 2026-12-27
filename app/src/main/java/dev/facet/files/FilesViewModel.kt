@@ -47,7 +47,11 @@ data class Operation(val title: String, val job: Long, val done: Long = 0, val t
 
 data class Volume(val name: String, val path: String)
 
+enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
+
 sealed interface Overlay {
+    data object Settings : Overlay
+    data class Pdf(val entry: Entry) : Overlay
     data class Search(val root: String) : Overlay
     data class Largest(val root: String) : Overlay
     data class Archive(val entry: Entry) : Overlay
@@ -74,6 +78,15 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     var grid by mutableStateOf(prefs.getBoolean("grid", false))
         private set
     var homeGrid by mutableStateOf(prefs.getBoolean("homeGrid", true))
+        private set
+    var themeMode by mutableStateOf(ThemeMode.entries[prefs.getInt("theme", 0).coerceIn(ThemeMode.entries.indices)])
+        private set
+    var iconScale by mutableStateOf(prefs.getFloat("iconScale", 1f))
+        private set
+    /** ARGB, or null to follow the theme. */
+    var folderColor by mutableStateOf(if (prefs.contains("folderColor")) prefs.getInt("folderColor", 0) else null)
+        private set
+    var hapticsEnabled by mutableStateOf(prefs.getBoolean("haptics", true))
         private set
     var bookmarks by mutableStateOf(prefs.getStringSet("bookmarks", emptySet())!!.sorted())
         private set
@@ -199,6 +212,26 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("homeGrid", homeGrid).apply()
     }
 
+    fun chooseTheme(mode: ThemeMode) {
+        themeMode = mode
+        prefs.edit().putInt("theme", mode.ordinal).apply()
+    }
+
+    fun chooseIconScale(scale: Float) {
+        iconScale = scale
+        prefs.edit().putFloat("iconScale", scale).apply()
+    }
+
+    fun chooseFolderColor(color: Int?) {
+        folderColor = color
+        prefs.edit().apply { if (color == null) remove("folderColor") else putInt("folderColor", color) }.apply()
+    }
+
+    fun toggleHaptics() {
+        hapticsEnabled = !hapticsEnabled
+        prefs.edit().putBoolean("haptics", hapticsEnabled).apply()
+    }
+
     fun toggleBookmark(path: String) {
         val next = if (path in bookmarks) bookmarks - path else bookmarks + path
         bookmarks = next.sorted()
@@ -299,6 +332,15 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun rename(path: String, name: String) = quick { Native.rename(path, name) }
+
+    /** [changes] pairs each path with its new name. All are renamed, or none. */
+    fun renameMany(changes: List<Pair<String, String>>) = quick {
+        Native.renameMany(
+            changes.map { it.first }.toTypedArray(),
+            changes.map { it.second }.toTypedArray(),
+        )
+        message = "Renamed ${changes.size} items"
+    }
 
     private fun quick(action: () -> Unit) {
         try {

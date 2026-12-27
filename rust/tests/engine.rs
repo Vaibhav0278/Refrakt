@@ -211,3 +211,24 @@ fn zip_slip_is_rejected_before_writing() {
     assert!(!t.path().join("escaped").exists());
     assert_eq!(fs::read_dir(t.path().join("out")).unwrap().count(), 0);
 }
+
+#[test]
+fn batch_rename_swaps_and_is_all_or_nothing() {
+    let t = tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    for n in ["a", "b", "c", "taken"] {
+        write(&p(n), n);
+    }
+    let pair = |from: &str, to: &str| (p(from), to.to_string());
+    ops::rename_many(&[pair("a", "b"), pair("b", "a")]).unwrap();
+    assert_eq!((read(&p("a")), read(&p("b"))), ("b".into(), "a".into()));
+
+    // A clash on the second item must undo the first.
+    assert!(ops::rename_many(&[pair("a", "new"), pair("c", "taken")]).is_err());
+    assert!(ops::rename_many(&[pair("a", "x"), pair("c", "X")]).is_err());
+    assert!(ops::rename_many(&[pair("a", "../x")]).is_err());
+    assert_eq!(read(&p("a")), "b");
+    assert_eq!(read(&p("c")), "c");
+    assert_eq!(read(&p("taken")), "taken");
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 4);
+}

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -81,8 +82,9 @@ fun FileGrid(
     onClick: (Entry) -> Unit,
     onLongClick: (Entry) -> Unit = {},
 ) {
+    val scale = LocalAppearance.current.iconScale
     LazyVerticalGrid(
-        columns = if (grid) GridCells.Adaptive(104.dp) else GridCells.Fixed(1),
+        columns = if (grid) GridCells.Adaptive(104.dp * scale) else GridCells.Fixed(1),
         state = state,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 96.dp),
@@ -105,7 +107,7 @@ fun FileGrid(
                     clicks.background(background).then(outline).padding(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    EntryIcon(entry, 84.dp, selected, badge)
+                    EntryIcon(entry, 84.dp * scale, selected, badge)
                     Text(
                         entry.name,
                         Modifier.fillMaxWidth(),
@@ -119,7 +121,7 @@ fun FileGrid(
                 ListItem(
                     modifier = clicks.then(outline),
                     colors = ListItemDefaults.colors(containerColor = background),
-                    leadingContent = { EntryIcon(entry, 52.dp, selected, badge) },
+                    leadingContent = { EntryIcon(entry, 52.dp * scale, selected, badge) },
                     headlineContent = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text(subtitle(entry), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
@@ -180,6 +182,7 @@ private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: ImageVec
                     FileKind.TEXT -> Icons.Rounded.Description
                     FileKind.ARCHIVE -> Icons.Rounded.FolderZip
                     FileKind.APK -> Icons.Rounded.Android
+                    FileKind.PDF -> Icons.Rounded.PictureAsPdf
                     FileKind.OTHER -> Icons.AutoMirrored.Rounded.InsertDriveFile
                 },
                 null,
@@ -192,6 +195,7 @@ private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: ImageVec
                     FileKind.TEXT -> Accent.blue
                     FileKind.ARCHIVE -> Accent.amber
                     FileKind.APK -> Accent.teal
+                    FileKind.PDF -> Accent.red
                     FileKind.OTHER -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )

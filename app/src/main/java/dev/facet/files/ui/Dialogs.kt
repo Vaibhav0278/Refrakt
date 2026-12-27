@@ -32,6 +32,7 @@ sealed interface BrowserDialog {
     data object Create : BrowserDialog
     data object PasteConflict : BrowserDialog
     data class Rename(val entry: Entry) : BrowserDialog
+    data class BatchRename(val entries: List<Entry>) : BrowserDialog
     data class Delete(val paths: List<String>) : BrowserDialog
     data class Compress(val paths: List<String>) : BrowserDialog
     data class Properties(val entry: Entry) : BrowserDialog
@@ -64,6 +65,8 @@ fun BrowserDialogs(model: FilesViewModel, dialog: BrowserDialog, close: () -> Un
         is BrowserDialog.Rename -> NameDialog("Rename", dialog.entry.name, close) {
             model.rename(dialog.entry.path, it)
         }
+
+        is BrowserDialog.BatchRename -> BatchRenameDialog(dialog.entries, close, model::renameMany)
 
         is BrowserDialog.Compress -> {
             val base = dialog.paths.singleOrNull()?.let { File(it).nameWithoutExtension } ?: "archive"

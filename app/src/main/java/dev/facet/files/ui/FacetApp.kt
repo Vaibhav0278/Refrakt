@@ -28,11 +28,13 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -99,6 +101,8 @@ fun FacetApp(model: FilesViewModel) {
             is Overlay.Archive -> ArchiveScreen(model, overlay.entry)
             is Overlay.Image -> ImageScreen(model, overlay.entry)
             is Overlay.Text -> TextScreen(model, overlay)
+            is Overlay.Pdf -> PdfScreen(model, overlay.entry)
+            Overlay.Settings -> SettingsScreen(model)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
     }
@@ -167,6 +171,7 @@ private fun Browser(model: FilesViewModel) {
                                     "Change view",
                                     model::toggleHomeGrid,
                                 )
+                                ActionIcon(Icons.Rounded.Settings, "Settings") { model.overlay = Overlay.Settings }
                             }
                             if (path != null) {
                                 ActionIcon(Icons.Rounded.Search, "Search") { model.overlay = Overlay.Search(path) }
@@ -189,6 +194,7 @@ private fun Browser(model: FilesViewModel) {
                                         })
                                     }
                                     add((if (model.showHidden) "Hide hidden files" else "Show hidden files") to model::toggleHidden)
+                                    add("Settings" to { model.overlay = Overlay.Settings })
                                 },
                             )
                         },
@@ -282,6 +288,7 @@ fun openEntry(model: FilesViewModel, context: android.content.Context, entry: En
         FileKind.IMAGE -> model.overlay = Overlay.Image(entry)
         FileKind.TEXT -> model.openText(entry)
         FileKind.ARCHIVE -> model.overlay = Overlay.Archive(entry)
+        FileKind.PDF -> model.overlay = Overlay.Pdf(entry)
         else -> openExternally(context, entry)?.let { model.message = it }
     }
 }
@@ -326,12 +333,15 @@ private fun SelectionBar(model: FilesViewModel, show: (BrowserDialog) -> Unit) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             ActionIcon(Icons.Rounded.ContentCopy, "Copy") { take(false) }
             ActionIcon(Icons.Rounded.ContentCut, "Move") { take(true) }
+            ActionIcon(Icons.Rounded.DriveFileRenameOutline, "Rename") {
+                selected.singleOrNull()?.let { show(BrowserDialog.Rename(it)) }
+                    ?: show(BrowserDialog.BatchRename(selected))
+            }
             ActionIcon(Icons.Rounded.Delete, "Delete") { show(BrowserDialog.Delete(paths)) }
             ActionIcon(Icons.Rounded.Archive, "Compress") { show(BrowserDialog.Compress(paths)) }
             OverflowMenu(
                 buildList<Pair<String, () -> Unit>> {
                     selected.singleOrNull()?.let { one ->
-                        add("Rename" to { show(BrowserDialog.Rename(one)) })
                         add("Properties" to { show(BrowserDialog.Properties(one)) })
                         if (one.isDir) {
                             add((if (one.path in model.bookmarks) "Remove bookmark" else "Bookmark") to {
