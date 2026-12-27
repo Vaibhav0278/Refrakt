@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -72,6 +73,9 @@ pub fn extract(
         }
     };
     fs::create_dir_all(&root)?;
+    // What this run made, so that a cancel removes that and nothing else.
+    let mut made: Vec<(PathBuf, u64)> = Vec::new();
+    let mut folders = BTreeSet::from([root.clone()]);
     let result = (|| {
         for i in 0..zip.len() {
             job.check()?;
@@ -83,17 +87,35 @@ pub fn extract(
             let Some(relative) = f.enclosed_name() else {
                 continue;
             };
-            let target = root.join(relative);
+            let target = root.join(&relative);
+            let inside = if f.is_dir() {
+                Some(relative.as_path())
+            } else {
+                relative.parent()
+            };
+            for dir in inside.into_iter().flat_map(Path::ancestors) {
+                folders.insert(root.join(dir));
+            }
             if f.is_dir() {
                 fs::create_dir_all(&target)?;
                 job.item_done();
                 continue;
             }
-            let item = OsString::from(format!("entry:{i}"));
-            // A recorded file that exists is complete: it was renamed into place.
-            if journal.target(&item).is_some_and(|t| t.exists()) {
-                job.done_bytes.fetch_add(f.size(), Relaxed);
-                continue;
+            // Tied to the content, in case the archive is replaced meanwhile.
+            let item = OsString::from(format!("entry:{i}:{}:{}:{}", f.crc32(), f.size(), f.name()));
+            if let Some(earlier) = journal.target(&item).filter(|t| t.is_file()) {
+                let mut complete = journal.is_done(&item);
+                if !complete {
+                    // Stopped around the rename: is this really our file?
+                    complete = same_data(&mut f, &earlier, job)?;
+                    drop(f);
+                    f = zip.by_index(i).map_err(zip_error)?;
+                }
+                if complete {
+                    journal.finished(&item)?;
+                    job.done_bytes.fetch_add(f.size(), Relaxed);
+                    continue;
+                }
             }
             if let Some(dir) = target.parent() {
                 fs::create_dir_all(dir)?;
@@ -109,12 +131,14 @@ pub fn extract(
                     .open(&staging)?;
                 job.pump(&mut f, &mut out)?;
                 out.sync_all()?;
-                fs::rename(&staging, &target)
+                let target = journal.settle(&item, &target)?;
+                fs::rename(&staging, &target)?;
+                Ok::<_, io::Error>(target)
             })();
             if written.is_err() {
                 let _ = fs::remove_file(&staging);
             }
-            written?;
+            made.push((written?, f.size()));
             journal.finished(&item)?;
             job.item_done();
         }
@@ -123,13 +147,39 @@ pub fn extract(
     match result {
         Ok(()) => Ok(root),
         Err(e) => {
-            // A failure can be retried, so it keeps what it has. A cancel removes
-            // the folder, but only if this run made it: after a resume the user
-            // may have seen it and put files of their own inside.
-            if job.is_cancelled() && !resumed {
-                let _ = fs::remove_dir_all(&root);
+            // A failure or a system stop can be resumed, so it keeps what it
+            // has. A cancel removes what this run wrote; after a resume, the
+            // user may have been working with it, so it stays.
+            if job.is_abandoned() && !resumed {
+                for (file, size) in &made {
+                    if fs::metadata(file).is_ok_and(|m| m.len() == *size) {
+                        let _ = fs::remove_file(file);
+                    }
+                }
+                // Deepest first. A folder holding anything else is left alone.
+                for dir in folders.iter().rev() {
+                    let _ = fs::remove_dir(dir);
+                }
             }
             Err(e)
+        }
+    }
+}
+
+fn same_data(entry: &mut impl Read, file: &Path, job: &Job) -> io::Result<bool> {
+    let mut file = File::open(file)?;
+    let (mut left, mut right) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        job.check()?;
+        let n = entry.read(&mut left)?;
+        if n == 0 {
+            return Ok(file.read(&mut right)? == 0);
+        }
+        match file.read_exact(&mut right[..n]) {
+            Ok(()) if left[..n] == right[..n] => {}
+            Ok(()) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(e) => return Err(e),
         }
     }
 }
@@ -169,13 +219,15 @@ pub fn compress(
             add(&mut zip, base, src, &staging, job)?;
         }
         zip.finish().map_err(zip_error)?.sync_all()?;
+        let output = journal.settle(key, &output)?;
         fs::rename(&staging, &output)?;
-        journal.finished(key)
+        journal.finished(key)?;
+        Ok(output)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&staging);
     }
-    result.map(|()| output)
+    result
 }
 
 fn add(

@@ -7,6 +7,7 @@ use std::time::Duration;
 pub struct Job {
     cancelled: AtomicBool,
     paused: AtomicBool,
+    kept: AtomicBool,
     pub done_bytes: AtomicU64,
     pub total_bytes: AtomicU64,
     pub done_items: AtomicU64,
@@ -15,6 +16,17 @@ pub struct Job {
 impl Job {
     pub fn cancel(&self) {
         self.cancelled.store(true, Relaxed);
+    }
+
+    /// Cancel because the system says so: keep everything made so far.
+    pub fn stop(&self) {
+        self.kept.store(true, Relaxed);
+        self.cancel();
+    }
+
+    /// The user asked to cancel, so unfinished output may be removed.
+    pub fn is_abandoned(&self) -> bool {
+        self.is_cancelled() && !self.kept.load(Relaxed)
     }
 
     pub fn set_paused(&self, paused: bool) {

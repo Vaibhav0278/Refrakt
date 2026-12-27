@@ -2,7 +2,8 @@
 //! resumed or cleaned up after the process dies.
 //!
 //! The file is a sequence of NUL-terminated fields: `T key target` (about to
-//! write `target`) and `D key` (finished). A record cut short by a crash is
+//! write `target`), `D key` (finished), `M key` (about to remove the source)
+//! and `U key` (it was not removed after all). A record cut short by a crash is
 //! ignored.
 
 use std::collections::{HashMap, HashSet};
@@ -21,6 +22,7 @@ pub struct Journal {
     file: Option<File>,
     targets: HashMap<Vec<u8>, PathBuf>,
     done: HashSet<Vec<u8>>,
+    leaving: HashSet<Vec<u8>>,
     tag: String,
     resumed: bool,
 }
@@ -75,6 +77,12 @@ impl Journal {
                 b"D" => {
                     journal.done.insert(key.to_vec());
                 }
+                b"M" => {
+                    journal.leaving.insert(key.to_vec());
+                }
+                b"U" => {
+                    journal.leaving.remove(key);
+                }
                 _ => break,
             }
             valid += kind.len() + key.len() + 2;
@@ -96,6 +104,35 @@ impl Journal {
 
     pub fn is_done(&self, key: &OsStr) -> bool {
         self.done.contains(key.as_bytes())
+    }
+
+    /// The source was, or was about to be, removed by this operation.
+    pub fn was_removing(&self, key: &OsStr) -> bool {
+        self.done.contains(key.as_bytes()) || self.leaving.contains(key.as_bytes())
+    }
+
+    /// Must be called just before a source is removed or renamed away.
+    pub fn leaving(&mut self, key: &OsStr) -> io::Result<()> {
+        self.append(&[b"M", key.as_bytes()])?;
+        self.leaving.insert(key.as_bytes().to_vec());
+        Ok(())
+    }
+
+    pub fn stayed(&mut self, key: &OsStr) -> io::Result<()> {
+        self.append(&[b"U", key.as_bytes()])?;
+        self.leaving.remove(key.as_bytes());
+        Ok(())
+    }
+
+    /// Call just before renaming a finished file into place. If something has
+    /// appeared at `target` meanwhile, returns a free name instead.
+    pub fn settle(&mut self, key: &OsStr, target: &Path) -> io::Result<PathBuf> {
+        if fs::symlink_metadata(target).is_err() {
+            return Ok(target.to_path_buf());
+        }
+        let free = ops::unique(target);
+        self.starting(key, &free)?;
+        Ok(free)
     }
 
     fn append(&mut self, fields: &[&[u8]]) -> io::Result<()> {

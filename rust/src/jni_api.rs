@@ -147,6 +147,14 @@ native!(
         Ok(())
     }
 );
+native!(
+    Java_dev_facet_files_core_Native_jobStop(_env, id: jlong) -> (),
+    (),
+    {
+        job(id).stop();
+        Ok(())
+    }
+);
 
 native!(
     Java_dev_facet_files_core_Native_jobPause(_env, id: jlong, paused: jboolean) -> (),

@@ -204,7 +204,11 @@ pub fn transfer(
         let meta = match fs::symlink_metadata(src) {
             Ok(meta) => meta,
             // Already moved by an earlier run.
-            Err(_) if moving && journal.target(src.as_os_str()).is_some_and(|t| exists(&t)) => {
+            Err(_)
+                if moving
+                    && journal.was_removing(src.as_os_str())
+                    && journal.target(src.as_os_str()).is_some_and(|t| exists(&t)) =>
+            {
                 continue
             }
             Err(e) => return Err(e),
@@ -262,10 +266,11 @@ impl Transfer<'_> {
         let meta = fs::symlink_metadata(src)?;
         if self.journal.is_done(key) {
             // A moved source that exists again is something new: leave it alone.
-            // A copy is only skipped if it is still where we put it.
-            let still_there = self.journal.target(key).is_some_and(|t| {
-                fs::metadata(t).is_ok_and(|m| m.is_file() && m.len() == meta.len())
-            });
+            // A finished copy is never written again, even if since edited.
+            let still_there = self
+                .journal
+                .target(key)
+                .is_some_and(|t| fs::metadata(t).is_ok_and(|m| m.is_file()));
             if self.moving || still_there {
                 self.job.done_bytes.fetch_add(meta.len(), Relaxed);
                 return Ok(u64::from(self.moving));
@@ -290,7 +295,9 @@ impl Transfer<'_> {
                     return self.complete(src).map(|()| 0);
                 }
                 // Something else is there now. Only "replace" may overwrite it.
-                if !folders && self.conflict != Conflict::Overwrite {
+                let replaceable =
+                    self.conflict == Conflict::Overwrite && !meta.is_dir() && !existing.is_dir();
+                if !folders && !replaceable {
                     target = unique(wanted);
                 }
             } else if !(folders && self.conflict != Conflict::KeepBoth) {
@@ -310,15 +317,25 @@ impl Transfer<'_> {
         self.journal.starting(key, &target)?;
 
         // A rename is instant; it only fails across volumes or when merging.
-        if self.moving && !(meta.is_dir() && exists(&target)) && fs::rename(src, &target).is_ok() {
-            self.journal.finished(key)?;
-            self.job.item_done();
-            return Ok(0);
+        if self.moving && !(meta.is_dir() && exists(&target)) {
+            self.journal.leaving(key)?;
+            if fs::rename(src, &target).is_ok() {
+                self.journal.finished(key)?;
+                self.job.item_done();
+                return Ok(0);
+            }
+            self.journal.stayed(key)?;
         }
 
         if !meta.is_dir() {
-            copy_file(src, &target, &meta, self.job, self.journal)?;
-            return self.complete(src).map(|()| 0);
+            let replace = self.conflict == Conflict::Overwrite;
+            let skip = self.conflict == Conflict::Skip;
+            let copied = copy_file(src, &target, &meta, self.job, self.journal, replace, skip)?;
+            return if copied {
+                self.complete(src).map(|()| 0)
+            } else {
+                Ok(1)
+            };
         }
         if !exists(&target) {
             fs::create_dir(&target)?;
@@ -331,6 +348,7 @@ impl Transfer<'_> {
             skipped += self.place(&child.path(), &to)?;
         }
         if self.moving && skipped == 0 {
+            self.journal.leaving(key)?;
             fs::remove_dir(src)?;
         }
         self.job.item_done();
@@ -340,6 +358,7 @@ impl Transfer<'_> {
     /// The copy of the file `src` is in place.
     fn complete(&mut self, src: &Path) -> io::Result<()> {
         if self.moving {
+            self.journal.leaving(src.as_os_str())?;
             fs::remove_file(src)?;
         }
         self.journal.finished(src.as_os_str())?;
@@ -377,8 +396,10 @@ fn copy_file(
     target: &Path,
     meta: &fs::Metadata,
     job: &Job,
-    journal: &Journal,
-) -> io::Result<()> {
+    journal: &mut Journal,
+    replace: bool,
+    skip: bool,
+) -> io::Result<bool> {
     if meta.file_type().is_symlink() {
         return Err(error(
             io::ErrorKind::Unsupported,
@@ -404,9 +425,18 @@ fn copy_file(
             // Best effort: some Android volumes refuse to set timestamps.
             let _ = output.set_modified(time);
         }
-        fs::rename(&staging, target)
+        // The name was free when chosen, but a pause can last for hours.
+        if replace {
+            fs::rename(&staging, target)?;
+        } else if skip && exists(target) {
+            return Ok(false);
+        } else {
+            let free = journal.settle(src.as_os_str(), target)?;
+            fs::rename(&staging, free)?;
+        }
+        Ok(true)
     })();
-    if result.is_err() {
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&staging);
     }
     result

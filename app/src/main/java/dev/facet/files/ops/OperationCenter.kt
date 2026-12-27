@@ -28,7 +28,6 @@ class Operation(val spec: OperationSpec, initial: Status) {
     /** The native job while running, otherwise 0. */
     var job = 0L
     var cancelRequested = false
-    var stopRequested = false
 
     val active get() = status == Status.QUEUED || status == Status.RUNNING || status == Status.PAUSED
 }
@@ -115,8 +114,7 @@ object OperationCenter {
     fun interruptAll() {
         operations.filter { it.active }.forEach {
             if (it.job != 0L) {
-                it.stopRequested = true
-                Native.jobCancel(it.job)
+                Native.jobStop(it.job)
             } else {
                 it.status = Status.INTERRUPTED
             }
@@ -155,7 +153,6 @@ object OperationCenter {
         val job = Native.jobNew()
         operation.job = job
         operation.cancelRequested = false
-        operation.stopRequested = false
         operation.status = Status.RUNNING
         val poller = scope.launch {
             while (true) {

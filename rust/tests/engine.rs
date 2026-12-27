@@ -436,3 +436,110 @@ fn retry_recopies_what_was_deleted_and_trusts_no_stranger() {
     assert_eq!(made, t.path().join("x (1).zip"));
     assert_eq!(read(&out), "not a zip");
 }
+
+#[test]
+fn cancel_of_extract_keeps_files_it_did_not_make() {
+    let t = tempdir().unwrap();
+    let (src, zip, out) = (
+        t.path().join("s"),
+        t.path().join("a.zip"),
+        t.path().join("o"),
+    );
+    write(&src.join("big"), &"x".repeat(4_000_000));
+    fs::create_dir(&out).unwrap();
+    archive::compress(
+        std::slice::from_ref(&src),
+        &zip,
+        &Job::default(),
+        &mut Journal::none(),
+    )
+    .unwrap();
+    for stop in [true, false] {
+        let job = Job::default();
+        job.set_paused(true);
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| archive::extract(&zip, &out, &job, &mut Journal::none()));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let root = out.join(if stop { "a" } else { "a (1)" });
+            write(&root.join("mine"), "mine");
+            if stop {
+                job.stop()
+            } else {
+                job.cancel()
+            }
+            assert!(run.join().unwrap().is_err());
+            assert_eq!(read(&root.join("mine")), "mine");
+        });
+    }
+}
+
+#[test]
+fn a_file_appearing_during_a_pause_is_not_replaced() {
+    let t = tempdir().unwrap();
+    let (src, dst) = (t.path().join("f"), t.path().join("d"));
+    write(&src, &"x".repeat(4_000_000));
+    fs::create_dir(&dst).unwrap();
+    let job = Job::default();
+    job.set_paused(true);
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            ops::transfer(
+                std::slice::from_ref(&src),
+                &dst,
+                false,
+                Conflict::KeepBoth,
+                &job,
+                &mut Journal::none(),
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Whether the pause landed before or after the name was chosen.
+        write(&dst.join("f"), "mine");
+        job.set_paused(false);
+        run.join().unwrap().unwrap();
+    });
+    assert_eq!(read(&dst.join("f")), "mine");
+    assert_eq!(read(&dst.join("f (1)")).len(), 4_000_000);
+}
+
+#[test]
+fn resume_trusts_only_what_it_can_prove() {
+    let t = tempdir().unwrap();
+    let (src, dst, record) = (
+        t.path().join("gone"),
+        t.path().join("d"),
+        t.path().join("j"),
+    );
+    fs::create_dir_all(dst.join("gone")).unwrap();
+    // A half-copied folder whose source vanished is a failure, not a success.
+    journal_with(&record, &[&[&src, &dst.join("gone")]]);
+    let mut journal = Journal::open(&record, "7").unwrap();
+    assert!(ops::transfer(
+        std::slice::from_ref(&src),
+        &dst,
+        true,
+        Conflict::KeepBoth,
+        &Job::default(),
+        &mut journal
+    )
+    .is_err());
+
+    // A finished copy that was edited is left alone, even with Replace.
+    let (src, record) = (t.path().join("f"), t.path().join("j2"));
+    write(&src, "old");
+    for _ in 0..2 {
+        let mut journal = Journal::open(&record, "8").unwrap();
+        ops::transfer(
+            std::slice::from_ref(&src),
+            &dst,
+            false,
+            Conflict::Overwrite,
+            &Job::default(),
+            &mut journal,
+        )
+        .unwrap();
+        assert!(read(&dst.join("f")) == "old" || read(&dst.join("f")) == "edited");
+        write(&dst.join("f"), "edited");
+    }
+    assert_eq!(read(&dst.join("f")), "edited");
+}

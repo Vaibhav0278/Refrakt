@@ -8,6 +8,8 @@ object Native {
 
     @JvmStatic external fun jobNew(): Long
     @JvmStatic external fun jobCancel(id: Long)
+    /** Like [jobCancel], but keeps what was made so far, for resuming. */
+    @JvmStatic external fun jobStop(id: Long)
     @JvmStatic external fun jobFree(id: Long)
     @JvmStatic external fun jobPause(id: Long, paused: Boolean)
     /** Deletes the partial files of an operation that will not be resumed. */
