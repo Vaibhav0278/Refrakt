@@ -55,6 +55,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Load persisted operations before Compose reads the queue, even if the
+        // foreground service has not yet been started in this process.
+        OperationCenter.init(applicationContext)
         enableEdgeToEdge()
         setContent {
             val dark = when (model.themeMode) {
