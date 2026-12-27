@@ -8,6 +8,8 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
@@ -22,14 +24,22 @@ object Accent {
     val pink = Color(0xFFD9558F)
 }
 
+/** The light palette, whatever the current mode: folders keep its richer colour in the dark. */
+val LocalLightScheme = staticCompositionLocalOf { lightColorScheme() }
+
 @Composable
 fun FacetTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
+    val context = LocalContext.current
+    val dynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val light =
+        if (dynamic) dynamicLightColorScheme(context) else lightColorScheme(primary = Color(0xFF00639B))
     val colors = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (dark) dynamicDarkColorScheme(LocalContext.current) else dynamicLightColorScheme(LocalContext.current)
-        dark -> darkColorScheme(primary = Color(0xFF8FD0FF))
-        else -> lightColorScheme(primary = Color(0xFF00639B))
+        !dark -> light
+        dynamic -> dynamicDarkColorScheme(context)
+        else -> darkColorScheme(primary = Color(0xFF8FD0FF))
     }
-    MaterialTheme(colorScheme = colors, content = content)
+    CompositionLocalProvider(LocalLightScheme provides light) {
+        MaterialTheme(colorScheme = colors, content = content)
+    }
 }

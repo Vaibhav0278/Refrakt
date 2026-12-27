@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -23,7 +22,8 @@ import androidx.compose.ui.unit.Dp
 /** A folder with two sheets peeking out and an optional symbol at its bottom right. */
 @Composable
 fun FolderArt(size: Dp, glyph: ImageVector?, modifier: Modifier = Modifier) {
-    val color = MaterialTheme.colorScheme.primary
+    val palette = LocalLightScheme.current
+    val color = palette.primary
     Box(modifier.size(size)) {
         Canvas(Modifier.size(size)) {
             // Draw on a 100 x 100 grid, stretched to the icon's size.
@@ -34,7 +34,7 @@ fun FolderArt(size: Dp, glyph: ImageVector?, modifier: Modifier = Modifier) {
                 glyph,
                 null,
                 Modifier.offset(x = size * 0.56f, y = size * 0.54f).size(size * 0.34f),
-                MaterialTheme.colorScheme.onPrimary,
+                palette.onPrimary,
             )
         }
     }
