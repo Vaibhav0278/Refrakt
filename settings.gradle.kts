@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "facet"
+rootProject.name = "refrakt"
 include(":app")

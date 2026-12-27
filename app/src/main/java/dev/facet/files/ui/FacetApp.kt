@@ -270,7 +270,7 @@ private fun Browser(model: FilesViewModel) {
 }
 
 private fun title(model: FilesViewModel, path: String?): String = when {
-    path == null -> "Facet"
+    path == null -> "Refrakt"
     else -> model.volumes.firstOrNull { it.path == path }?.name ?: File(path).name
 }
 

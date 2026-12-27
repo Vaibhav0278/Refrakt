@@ -33,5 +33,5 @@ jobs:
         run: ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: facet-debug-apk
+          name: refrakt-debug-apk
           path: app/build/outputs/apk/debug/*.apk

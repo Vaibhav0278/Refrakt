@@ -1,4 +1,4 @@
-# Facet
+# Refrakt
 
 An Android file manager with a Kotlin + Jetpack Compose UI and a Rust file engine.
 Its feature set is inspired by [Prism File Explorer](https://github.com/Raival-e/Prism-File-Explorer);
@@ -23,7 +23,7 @@ by Android if the app stays in the background.
 ## Build
 
 **On GitHub:** push this folder to a repository. The *Build APK* workflow runs the
-Rust tests and uploads `facet-debug-apk` as an artifact.
+Rust tests and uploads `refrakt-debug-apk` as an artifact.
 
 **Locally:** install JDK 17, the Android SDK (platform 35, NDK 27.2.12479018) and Rust, then:
 

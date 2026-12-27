@@ -100,7 +100,7 @@ fun PermissionScreen(onGrant: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Facet needs access to your files", style = MaterialTheme.typography.headlineSmall)
+            Text("Refrakt needs access to your files", style = MaterialTheme.typography.headlineSmall)
             Text("It is a file manager, so it needs storage access to show and change files. It has no internet permission.")
             Button(onClick = onGrant) { Text("Grant access") }
         }
