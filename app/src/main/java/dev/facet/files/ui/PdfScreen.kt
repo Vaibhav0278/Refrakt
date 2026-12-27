@@ -51,7 +51,7 @@ import kotlinx.coroutines.withContext
 private class PdfDocument(path: String) {
     private val descriptor = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer = try {
-        PdfRenderer(descriptor)
+        synchronized(PdfLock) { PdfRenderer(descriptor) }
     } catch (e: Exception) {
         descriptor.close()
         throw e
@@ -60,10 +60,8 @@ private class PdfDocument(path: String) {
     val pages = renderer.pageCount
 
     /** Null once the viewer has been closed. */
-    @Synchronized
-    fun render(index: Int, width: Int): Bitmap? {
-        if (closed) return null
-        return renderer.openPage(index).use { page ->
+    fun render(index: Int, width: Int): Bitmap? = synchronized(PdfLock) {
+        if (closed) return null renderer.openPage(index).use { page ->
             val height = (width.toLong() * page.height / page.width).toInt().coerceIn(1, width * 4)
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             // Pages are transparent where nothing is drawn.
@@ -73,12 +71,12 @@ private class PdfDocument(path: String) {
         }
     }
 
-    @Synchronized
-    fun close() {
-        if (closed) return
-        closed = true
-        renderer.close()
-        descriptor.close()
+    fun close() = synchronized(PdfLock) {
+        if (!closed) {
+            closed = true
+            renderer.close()
+            descriptor.close()
+        }
     }
 }
 

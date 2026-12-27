@@ -21,7 +21,7 @@ enum class FileKind { FOLDER, IMAGE, VIDEO, AUDIO, TEXT, ARCHIVE, APK, PDF, OTHE
 
 private val kinds: Map<String, FileKind> = buildMap {
     fun add(kind: FileKind, list: String) = list.split(' ').forEach { put(it, kind) }
-    add(FileKind.IMAGE, "jpg jpeg png gif webp bmp heic heif")
+    add(FileKind.IMAGE, "jpg jpeg png gif webp bmp heic heif avif")
     add(FileKind.VIDEO, "mp4 mkv webm avi mov 3gp m4v")
     add(FileKind.AUDIO, "mp3 m4a aac wav flac ogg opus")
     add(FileKind.TEXT, "txt md log json xml yml yaml toml ini conf properties csv kt kts java rs c h cpp py js ts html css sh gradle")

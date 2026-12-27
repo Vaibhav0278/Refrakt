@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import dev.facet.files.core.Entry
@@ -50,4 +51,38 @@ private fun launch(context: Context, intent: () -> Intent): String? = try {
     "This file cannot be shared"
 } catch (e: SecurityException) {
     "Android blocked opening this file"
+}
+
+private const val STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+
+/**
+ * Opens [path] in the system's own Files app, which may see folders that other
+ * apps cannot. What it shows still depends on the phone and Android version.
+ */
+fun openSystemFiles(context: Context, path: String, primary: String): String? {
+    // "primary" is internal storage; other volumes are named after their mount folder.
+    val internal = path.startsWith("$primary/")
+    val volume = if (internal) "primary" else path.removePrefix("/storage/").substringBefore('/')
+    val relative =
+        if (internal) path.removePrefix("$primary/") else path.removePrefix("/storage/$volume/")
+    val folder = DocumentsContract.buildDocumentUri(STORAGE_AUTHORITY, "$volume:$relative")
+    val root = DocumentsContract.buildRootUri(STORAGE_AUTHORITY, volume)
+
+    fun view(uri: Uri, type: String, app: String?) =
+        Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).setPackage(app)
+
+    val apps = listOf("com.google.android.documentsui", "com.android.documentsui", null)
+    val attempts = apps.map { view(folder, DocumentsContract.Document.MIME_TYPE_DIR, it) } +
+        apps.map { view(root, "vnd.android.document/root", it) }
+    for (intent in attempts) {
+        try {
+            context.startActivity(intent)
+            return null
+        } catch (e: ActivityNotFoundException) {
+            // Try the next one.
+        } catch (e: SecurityException) {
+            // Try the next one.
+        }
+    }
+    return "Could not open the system Files app on this phone"
 }

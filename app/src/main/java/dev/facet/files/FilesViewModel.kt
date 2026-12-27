@@ -68,6 +68,9 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     val tabs = mutableStateListOf(Tab(0))
     var current by mutableStateOf(0)
     val tab: Tab get() = tabs[current.coerceIn(tabs.indices)]
+    /** The two tabs on screen in split view, in screen order; empty otherwise. */
+    var panes by mutableStateOf<List<Tab>>(emptyList())
+        private set
 
     var sortKey by mutableStateOf(SortKey.entries[prefs.getInt("sort", 0).coerceIn(SortKey.entries.indices)])
         private set
@@ -150,15 +153,55 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         if (isRoot(path) || parent == null) goHome() else open(parent)
     }
 
+    fun focus(tab: Tab) {
+        val index = tabs.indexOf(tab)
+        if (index >= 0) current = index
+    }
+
+    /** In split view, a tab that is not on screen takes the current pane's place. */
+    fun selectTab(index: Int) {
+        val chosen = tabs[index]
+        if (panes.isNotEmpty() && chosen !in panes) {
+            val focused = tab
+            panes = panes.map { if (it === focused) chosen else it }
+        }
+        current = index
+    }
+
+    fun toggleSplit() {
+        if (panes.isNotEmpty()) {
+            panes = emptyList()
+            return
+        }
+        val first = tab
+        val second = tabs.firstOrNull { it !== first } ?: Tab(nextTab++).also {
+            it.path = first.path
+            tabs.add(it)
+            load(it)
+        }
+        panes = listOf(first, second)
+    }
+
     fun newTab() {
         tabs.add(Tab(nextTab++))
-        current = tabs.lastIndex
+        selectTab(tabs.lastIndex)
     }
 
     fun closeTab(index: Int) {
         if (tabs.size == 1) return
-        tabs.removeAt(index).loader?.cancel()
-        if (current >= index && current > 0) current--
+        val focused = tab
+        val removed = tabs.removeAt(index)
+        removed.loader?.cancel()
+        var next = if (removed === focused) tabs[(index - 1).coerceAtLeast(0)] else focused
+        if (removed in panes) {
+            val other = panes.first { it !== removed }
+            val replacement = tabs.firstOrNull { it !== other }
+            panes = if (replacement == null) emptyList() else panes.map { if (it === removed) replacement else it }
+            next = if (removed === focused) replacement ?: other else focused
+        } else if (panes.isNotEmpty() && next !in panes) {
+            next = panes.first()
+        }
+        current = tabs.indexOf(next)
     }
 
     fun load(tab: Tab) {

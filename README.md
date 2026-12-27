@@ -11,6 +11,7 @@ the code is written from scratch (Prism is GPLv3 and none of it is used here).
 - Recursive search, largest-files finder, storage usage
 - ZIP browse, extract and create
 - Properties with folder size and SHA-256
+- Previews for images, video, PDF, text and APK files; split view
 - Image and PDF viewers, small-text editor, open with and share
 - Batch rename (numbering, find and replace, prefix and suffix)
 - Settings: theme, icon size, folder color wheel, vibration

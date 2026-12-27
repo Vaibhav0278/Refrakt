@@ -4,21 +4,18 @@ package dev.facet.files.ui
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
@@ -30,7 +27,6 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
@@ -40,21 +36,21 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,7 +68,6 @@ import dev.facet.files.core.Entry
 import dev.facet.files.core.FileKind
 import dev.facet.files.core.SortKey
 import dev.facet.files.core.kind
-import java.io.File
 
 @Composable
 fun FacetApp(model: FilesViewModel) {
@@ -118,16 +113,6 @@ private fun Browser(model: FilesViewModel) {
     val activity = LocalContext.current as? Activity
     val context = LocalContext.current
     val haptics = rememberHaptics()
-
-    LaunchedEffect(tab, tab.highlight, tab.entries) {
-        if (!tab.scrollPending) return@LaunchedEffect
-        val index = tab.entries.indexOfFirst { it.path == tab.highlight }
-        if (index >= 0) {
-            tab.scrollPending = false
-            // Leave a little context above the item.
-            tab.scroll.scrollToItem((index - 2).coerceAtLeast(0))
-        }
-    }
 
     BackHandler {
         when {
@@ -185,6 +170,7 @@ private fun Browser(model: FilesViewModel) {
                             OverflowMenu(
                                 buildList<Pair<String, () -> Unit>> {
                                     add("New tab" to model::newTab)
+                                    add((if (model.panes.isEmpty()) "Split view" else "Exit split view") to model::toggleSplit)
                                     if (model.tabs.size > 1) add("Close tab" to { model.closeTab(model.current) })
                                     if (path != null) {
                                         add("Home" to model::goHome)
@@ -201,21 +187,8 @@ private fun Browser(model: FilesViewModel) {
                     )
                 }
                 if (model.tabs.size > 1) {
-                    ScrollableTabRow(selectedTabIndex = model.current.coerceIn(model.tabs.indices), edgePadding = 8.dp) {
-                        model.tabs.forEachIndexed { index, item ->
-                            Tab(
-                                selected = index == model.current,
-                                onClick = {
-                                    haptics.tap()
-                                    model.current = index
-                                },
-                                text = { Text(title(model, item.path), maxLines = 1) },
-                            )
-                        }
-                    }
+                    TabStrip(model) { item -> item.path?.let { folderTitle(model, it) } ?: "Home" }
                 }
-                if (path != null) Breadcrumbs(model, path)
-                if (tab.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },
         bottomBar = {
@@ -236,31 +209,20 @@ private fun Browser(model: FilesViewModel) {
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            if (path == null) {
-                HomeScreen(model)
-            } else {
-                FileGrid(
-                    entries = tab.entries,
-                    selection = tab.selection,
-                    highlight = tab.highlight,
-                    roots = model.volumes.mapTo(HashSet()) { it.path },
-                    grid = model.grid,
-                    state = tab.scroll,
-                    onClick = { entry ->
-                        haptics.tap()
-                        tab.highlight = null
-                        if (selecting) toggle(model, entry) else openEntry(model, context, entry)
-                    },
-                    onLongClick = {
-                        haptics.select()
-                        tab.highlight = null
-                        toggle(model, it)
-                    },
-                )
-                val empty = tab.error ?: "This folder is empty".takeIf { tab.entries.isEmpty() && !tab.loading }
-                if (empty != null) {
-                    Text(empty, Modifier.align(Alignment.Center).padding(32.dp), MaterialTheme.colorScheme.outline)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            val panes = model.panes
+            when {
+                panes.isEmpty() -> key(tab.id) { Pane(model, tab, Modifier.fillMaxSize()) }
+                // Side by side when wide, one above the other on an upright phone.
+                maxWidth > maxHeight -> Row(Modifier.fillMaxSize()) {
+                    key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxHeight()) }
+                    VerticalDivider()
+                    key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxHeight()) }
+                }
+                else -> Column(Modifier.fillMaxSize()) {
+                    key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxWidth()) }
+                    HorizontalDivider(thickness = 3.dp)
+                    key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxWidth()) }
                 }
             }
         }
@@ -269,15 +231,8 @@ private fun Browser(model: FilesViewModel) {
     dialog?.let { BrowserDialogs(model, it) { dialog = null } }
 }
 
-private fun title(model: FilesViewModel, path: String?): String = when {
-    path == null -> "Refrakt"
-    else -> model.volumes.firstOrNull { it.path == path }?.name ?: File(path).name
-}
-
-private fun toggle(model: FilesViewModel, entry: Entry) {
-    val tab = model.tab
-    tab.selection = if (entry.path in tab.selection) tab.selection - entry.path else tab.selection + entry.path
-}
+private fun title(model: FilesViewModel, path: String?): String =
+    path?.let { folderTitle(model, it) } ?: "Refrakt"
 
 fun openEntry(model: FilesViewModel, context: android.content.Context, entry: Entry) {
     when (entry.kind) {
@@ -290,32 +245,6 @@ fun openEntry(model: FilesViewModel, context: android.content.Context, entry: En
         FileKind.ARCHIVE -> model.overlay = Overlay.Archive(entry)
         FileKind.PDF -> model.overlay = Overlay.Pdf(entry)
         else -> openExternally(context, entry)?.let { model.message = it }
-    }
-}
-
-@Composable
-private fun Breadcrumbs(model: FilesViewModel, path: String) {
-    val root = model.volumes.map { it.path }.firstOrNull { path == it || path.startsWith("$it/") }
-    val haptics = rememberHaptics()
-    val crumbs = generateSequence(File(path)) { if (it.path == root) null else it.parentFile }.toList().reversed()
-    val scroll = rememberScrollState()
-    LaunchedEffect(path, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ActionIcon(Icons.Rounded.Home, "Home", model::goHome)
-        crumbs.forEach { folder ->
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
-            Text(
-                title(model, folder.path),
-                Modifier.clickable {
-                    haptics.tap()
-                    model.open(folder.path)
-                }.padding(horizontal = 6.dp, vertical = 12.dp),
-                style = MaterialTheme.typography.labelLarge,
-            )
-        }
     }
 }
 
@@ -341,6 +270,17 @@ private fun SelectionBar(model: FilesViewModel, show: (BrowserDialog) -> Unit) {
             ActionIcon(Icons.Rounded.Archive, "Compress") { show(BrowserDialog.Compress(paths)) }
             OverflowMenu(
                 buildList<Pair<String, () -> Unit>> {
+                    val other = model.panes.firstOrNull { it !== tab }
+                    if (other?.path != null) {
+                        fun send(moving: Boolean) {
+                            take(moving)
+                            model.focus(other)
+                            if (model.hasConflicts()) show(BrowserDialog.PasteConflict)
+                            else model.paste(Conflict.KEEP_BOTH)
+                        }
+                        add("Copy to other pane" to { send(false) })
+                        add("Move to other pane" to { send(true) })
+                    }
                     selected.singleOrNull()?.let { one ->
                         add("Properties" to { show(BrowserDialog.Properties(one)) })
                         if (one.isDir) {

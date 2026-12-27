@@ -3,8 +3,6 @@
 package dev.facet.files.ui
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,6 +39,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -53,9 +52,11 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -67,8 +68,6 @@ import dev.facet.files.core.kind
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @Composable
 fun FileGrid(
@@ -136,42 +135,29 @@ fun formatDate(millis: Long): String =
 fun describe(entry: Entry): String =
     if (entry.isDir) formatDate(entry.modified) else "${formatSize(entry.size)} · ${formatDate(entry.modified)}"
 
-private val thumbnails = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
-}
-
-/** Decodes an image no larger than roughly [target] pixels on its long side. */
-fun decodeSampled(path: String, target: Int): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
-    val longest = maxOf(bounds.outWidth, bounds.outHeight)
-    if (longest <= 0) return null
-    var sample = 1
-    while (longest / sample > target) sample *= 2
-    return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
-}
-
 @Composable
 private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: ImageVector?) {
-    val key = "${entry.path}:${entry.modified}:${entry.size}"
-    val thumbnail by produceState<Bitmap?>(null, key) {
-        value = if (entry.kind != FileKind.IMAGE) {
-            null
-        } else {
-            thumbnails.get(key) ?: withContext(Dispatchers.IO) { decodeSampled(entry.path, 192) }
-                ?.also { thumbnails.put(key, it) }
-        }
+    val context = LocalContext.current
+    val preview by produceState<Bitmap?>(null, entry.path, entry.modified, entry.size) {
+        value = thumbnail(context, entry)
     }
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        val image = thumbnail
+        val image = preview
         when {
             selected -> Icon(Icons.Rounded.CheckCircle, "Selected", Modifier.fillMaxSize(), MaterialTheme.colorScheme.primary)
-            image != null -> Image(
-                image.asImageBitmap(),
-                null,
-                Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
-                contentScale = ContentScale.Crop,
-            )
+            image != null -> {
+                // Pages and app icons are shown whole; photos and video fill the square.
+                val whole = entry.kind == FileKind.PDF || entry.kind == FileKind.APK
+                Image(
+                    image.asImageBitmap(),
+                    null,
+                    Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                    contentScale = if (whole) ContentScale.Fit else ContentScale.Crop,
+                )
+                if (entry.kind == FileKind.VIDEO) {
+                    Icon(Icons.Rounded.PlayCircle, null, Modifier.size(size * 0.45f), Color.White)
+                }
+            }
             entry.isDir -> FolderArt(size, badge)
             else -> Icon(
                 when (entry.kind) {
