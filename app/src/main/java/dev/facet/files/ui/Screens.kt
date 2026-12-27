@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -114,8 +113,6 @@ private data class Shortcut(
     val color: Color,
     val detail: String? = null,
     val remove: (() -> Unit)? = null,
-    /** Folders are drawn as folder artwork, tools as round badges. */
-    val folder: Boolean = true,
     val open: () -> Unit,
 )
 
@@ -136,8 +133,8 @@ fun HomeScreen(model: FilesViewModel) {
         folder(Environment.DIRECTORY_MOVIES, "Movies", Icons.Rounded.Movie, Accent.red),
     )
     val tools = listOf(
-        Shortcut("Largest files", Icons.Rounded.DataUsage, Accent.pink, folder = false) { model.overlay = Overlay.Largest(primary) },
-        Shortcut("Search", Icons.Rounded.Search, Accent.blue, folder = false) { model.overlay = Overlay.Search(primary) },
+        Shortcut("Largest files", Icons.Rounded.DataUsage, Accent.pink) { model.overlay = Overlay.Largest(primary) },
+        Shortcut("Search", Icons.Rounded.Search, Accent.blue) { model.overlay = Overlay.Search(primary) },
     )
     val bookmarks = model.bookmarks.map { path ->
         Shortcut(File(path).name, Icons.Rounded.Bookmark, Accent.amber, path, { model.toggleBookmark(path) }) {
@@ -212,9 +209,7 @@ private fun ShortcutItem(shortcut: Shortcut, grid: Boolean, haptics: Haptics) {
         shortcut.open()
     }
     val badge: @Composable () -> Unit = {
-        if (shortcut.folder) {
-            FolderArt(if (grid) 88.dp else 56.dp, shortcut.color, shortcut.icon)
-        } else Box(
+        Box(
             Modifier.size(48.dp).background(shortcut.color.copy(alpha = 0.18f), CircleShape),
             contentAlignment = Alignment.Center,
         ) { Icon(shortcut.icon, null, Modifier.size(26.dp), shortcut.color) }
@@ -222,11 +217,7 @@ private fun ShortcutItem(shortcut: Shortcut, grid: Boolean, haptics: Haptics) {
     val remove: @Composable () -> Unit = {
         shortcut.remove?.let { action -> ActionIcon(Icons.Rounded.Close, "Remove bookmark", action) }
     }
-    // Folder artwork stands on its own in the grid, without a card behind it.
-    val colors =
-        if (grid && shortcut.folder) CardDefaults.cardColors(containerColor = Color.Transparent)
-        else CardDefaults.cardColors()
-    Card(onClick = open, modifier = Modifier.fillMaxWidth(), colors = colors) {
+    Card(onClick = open, modifier = Modifier.fillMaxWidth()) {
         if (grid) {
             Box(Modifier.fillMaxWidth()) {
                 Column(

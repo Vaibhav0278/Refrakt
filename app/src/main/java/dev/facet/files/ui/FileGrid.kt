@@ -52,7 +52,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -151,7 +150,7 @@ fun decodeSampled(path: String, target: Int): Bitmap? {
 }
 
 @Composable
-private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: FolderBadge?) {
+private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: ImageVector?) {
     val key = "${entry.path}:${entry.modified}:${entry.size}"
     val thumbnail by produceState<Bitmap?>(null, key) {
         value = if (entry.kind != FileKind.IMAGE) {
@@ -171,7 +170,7 @@ private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: FolderBa
                 Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
                 contentScale = ContentScale.Crop,
             )
-            entry.isDir -> FolderArt(size, badge?.color ?: MaterialTheme.colorScheme.primary, badge?.icon)
+            entry.isDir -> FolderArt(size, badge)
             else -> Icon(
                 when (entry.kind) {
                     FileKind.FOLDER -> Icons.Rounded.Folder
@@ -200,24 +199,22 @@ private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: FolderBa
     }
 }
 
-private class FolderBadge(val icon: ImageVector, val color: Color)
-
-private val standardFolders: Map<String, FolderBadge> = mapOf(
-    "Download" to FolderBadge(Icons.Rounded.Download, Accent.blue),
-    "DCIM" to FolderBadge(Icons.Rounded.PhotoCamera, Accent.teal),
-    "Pictures" to FolderBadge(Icons.Rounded.Image, Accent.green),
-    "Documents" to FolderBadge(Icons.Rounded.Description, Accent.amber),
-    "Music" to FolderBadge(Icons.Rounded.MusicNote, Accent.purple),
-    "Movies" to FolderBadge(Icons.Rounded.Movie, Accent.red),
-    "Android" to FolderBadge(Icons.Rounded.Android, Accent.green),
-    "Alarms" to FolderBadge(Icons.Rounded.Alarm, Accent.pink),
-    "Notifications" to FolderBadge(Icons.Rounded.Notifications, Accent.amber),
-    "Ringtones" to FolderBadge(Icons.Rounded.NotificationsActive, Accent.purple),
-    "Podcasts" to FolderBadge(Icons.Rounded.Podcasts, Accent.pink),
-    "Audiobooks" to FolderBadge(Icons.Rounded.Headphones, Accent.blue),
-    "Recordings" to FolderBadge(Icons.Rounded.Mic, Accent.red),
+private val standardFolders: Map<String, ImageVector> = mapOf(
+    "Download" to Icons.Rounded.Download,
+    "DCIM" to Icons.Rounded.PhotoCamera,
+    "Pictures" to Icons.Rounded.Image,
+    "Documents" to Icons.Rounded.Description,
+    "Music" to Icons.Rounded.MusicNote,
+    "Movies" to Icons.Rounded.Movie,
+    "Android" to Icons.Rounded.Android,
+    "Alarms" to Icons.Rounded.Alarm,
+    "Notifications" to Icons.Rounded.Notifications,
+    "Ringtones" to Icons.Rounded.NotificationsActive,
+    "Podcasts" to Icons.Rounded.Podcasts,
+    "Audiobooks" to Icons.Rounded.Headphones,
+    "Recordings" to Icons.Rounded.Mic,
 )
 
 /** Only Android's own folders at the top of a storage volume get a badge. */
-private fun folderBadge(entry: Entry, roots: Set<String>): FolderBadge? =
+private fun folderBadge(entry: Entry, roots: Set<String>): ImageVector? =
     if (entry.isDir && File(entry.path).parent in roots) standardFolders[entry.name] else null
