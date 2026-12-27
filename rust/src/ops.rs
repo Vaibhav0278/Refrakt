@@ -1,10 +1,12 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::job::Job;
+use crate::journal::Journal;
 use crate::list;
 
 /// What to do when the destination name is already taken.
@@ -57,11 +59,6 @@ pub fn unique(path: &Path) -> PathBuf {
         })
         .find(|p| !exists(p))
         .expect("ran out of names")
-}
-
-/// A hidden sibling used to stage a file before renaming it into place.
-pub(crate) fn staging_path(target: &Path) -> PathBuf {
-    unique(&target.with_file_name(".facet-partial"))
 }
 
 pub fn validate_name(name: &str) -> io::Result<()> {
@@ -138,7 +135,7 @@ pub fn rename_many(items: &[(PathBuf, String)]) -> io::Result<()> {
     let result = (|| {
         let mut staged = Vec::with_capacity(items.len());
         for (path, _) in items {
-            let temp = staging_path(path);
+            let temp = unique(&path.with_file_name(".refrakt-renaming"));
             fs::rename(path, &temp)?;
             done.push((path.clone(), temp.clone()));
             staged.push(temp);
@@ -164,11 +161,17 @@ pub fn rename_many(items: &[(PathBuf, String)]) -> io::Result<()> {
     result
 }
 
-/// Deletes without following symlinks.
+/// Deletes without following symlinks. Items already gone are not an error, so
+/// that an interrupted delete can simply be run again.
 pub fn delete(paths: &[PathBuf], job: &Job) -> io::Result<()> {
     fn remove(path: &Path, job: &Job) -> io::Result<()> {
         job.check()?;
-        if fs::symlink_metadata(path)?.is_dir() {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if meta.is_dir() {
             for child in fs::read_dir(path)? {
                 remove(&child?.path(), job)?;
             }
@@ -183,31 +186,48 @@ pub fn delete(paths: &[PathBuf], job: &Job) -> io::Result<()> {
 }
 
 /// Copies or moves each source into `dest`. Returns how many items were skipped.
+/// Running it again with the same journal continues where it stopped.
 pub fn transfer(
     sources: &[PathBuf],
     dest: &Path,
     moving: bool,
     conflict: Conflict,
     job: &Job,
+    journal: &mut Journal,
 ) -> io::Result<u64> {
+    journal.sweep();
     let real_dest = fs::canonicalize(dest)?;
     // Validate everything before touching anything.
+    let mut total = 0;
+    let mut pending = Vec::with_capacity(sources.len());
     for src in sources {
-        let meta = fs::symlink_metadata(src)?;
+        let meta = match fs::symlink_metadata(src) {
+            Ok(meta) => meta,
+            // Already moved by an earlier run.
+            Err(_) if moving && journal.target(src.as_os_str()).is_some_and(|t| exists(&t)) => {
+                continue
+            }
+            Err(e) => return Err(e),
+        };
         if meta.is_dir() && real_dest.starts_with(fs::canonicalize(src)?) {
             return Err(error(
                 io::ErrorKind::InvalidInput,
                 "A folder cannot be copied into itself",
             ));
         }
+        total += list::stats(src, job)?.bytes;
+        pending.push(src);
     }
-    let total = sources
-        .iter()
-        .try_fold(0, |sum, s| list::stats(s, job).map(|st| sum + st.bytes))?;
     job.total_bytes.store(total, Relaxed);
 
+    let mut transfer = Transfer {
+        moving,
+        conflict,
+        job,
+        journal,
+    };
     let mut skipped = 0;
-    for src in sources {
+    for src in pending {
         let name = src
             .file_name()
             .ok_or_else(|| error(io::ErrorKind::InvalidInput, "Cannot transfer a root folder"))?;
@@ -223,72 +243,142 @@ pub fn transfer(
             // Pasting a copy next to itself always duplicates.
             target = unique(&target);
         }
-        skipped += place(src, &target, moving, conflict, job)?;
+        skipped += transfer.place(src, &target)?;
     }
     Ok(skipped)
 }
 
-fn place(
-    src: &Path,
-    target: &Path,
+struct Transfer<'a> {
     moving: bool,
     conflict: Conflict,
-    job: &Job,
-) -> io::Result<u64> {
-    job.check()?;
-    let meta = fs::symlink_metadata(src)?;
-    let mut target = target.to_path_buf();
+    job: &'a Job,
+    journal: &'a mut Journal,
+}
 
-    if let Ok(existing) = fs::symlink_metadata(&target) {
-        let merge = meta.is_dir() && existing.is_dir() && conflict != Conflict::KeepBoth;
-        if !merge {
-            match conflict {
-                Conflict::Skip => return Ok(1),
-                Conflict::KeepBoth => target = unique(&target),
-                Conflict::Overwrite if meta.is_dir() || existing.is_dir() => {
-                    return Err(error(
-                        io::ErrorKind::AlreadyExists,
-                        format!("Cannot replace a file with a folder: {}", target.display()),
-                    ));
-                }
-                Conflict::Overwrite => {}
+impl Transfer<'_> {
+    fn place(&mut self, src: &Path, wanted: &Path) -> io::Result<u64> {
+        self.job.check()?;
+        let key = src.as_os_str();
+        let meta = fs::symlink_metadata(src)?;
+        if self.journal.is_done(key) {
+            // A moved source that exists again is something new: leave it alone.
+            // A copy is only skipped if it is still where we put it.
+            let still_there = self.journal.target(key).is_some_and(|t| {
+                fs::metadata(t).is_ok_and(|m| m.is_file() && m.len() == meta.len())
+            });
+            if self.moving || still_there {
+                self.job.done_bytes.fetch_add(meta.len(), Relaxed);
+                return Ok(u64::from(self.moving));
             }
         }
-    }
 
-    // A rename is instant; it only fails across volumes or when merging.
-    if moving && !(meta.is_dir() && exists(&target)) && fs::rename(src, &target).is_ok() {
-        job.item_done();
-        return Ok(0);
-    }
+        // An earlier run may already have chosen a name for this item.
+        let earlier = self.journal.target(key);
+        let mut target = earlier.clone().unwrap_or_else(|| wanted.to_path_buf());
+        let existing = fs::symlink_metadata(&target).ok();
 
-    let mut skipped = 0;
-    if meta.is_dir() {
+        if let Some(existing) = &existing {
+            let folders = meta.is_dir() && existing.is_dir();
+            if earlier.is_some() {
+                if !folders
+                    && meta.is_file()
+                    && existing.is_file()
+                    && same_contents(src, &target, self.job)?
+                {
+                    // It was copied completely before the interruption.
+                    self.job.done_bytes.fetch_add(meta.len(), Relaxed);
+                    return self.complete(src).map(|()| 0);
+                }
+                // Something else is there now. Only "replace" may overwrite it.
+                if !folders && self.conflict != Conflict::Overwrite {
+                    target = unique(wanted);
+                }
+            } else if !(folders && self.conflict != Conflict::KeepBoth) {
+                match self.conflict {
+                    Conflict::Skip => return Ok(1),
+                    Conflict::KeepBoth => target = unique(&target),
+                    Conflict::Overwrite if meta.is_dir() || existing.is_dir() => {
+                        return Err(error(
+                            io::ErrorKind::AlreadyExists,
+                            format!("Cannot replace a file with a folder: {}", target.display()),
+                        ));
+                    }
+                    Conflict::Overwrite => {}
+                }
+            }
+        }
+        self.journal.starting(key, &target)?;
+
+        // A rename is instant; it only fails across volumes or when merging.
+        if self.moving && !(meta.is_dir() && exists(&target)) && fs::rename(src, &target).is_ok() {
+            self.journal.finished(key)?;
+            self.job.item_done();
+            return Ok(0);
+        }
+
+        if !meta.is_dir() {
+            copy_file(src, &target, &meta, self.job, self.journal)?;
+            return self.complete(src).map(|()| 0);
+        }
         if !exists(&target) {
             fs::create_dir(&target)?;
         }
         // Snapshot first: we remove children while moving.
         let children = fs::read_dir(src)?.collect::<io::Result<Vec<_>>>()?;
+        let mut skipped = 0;
         for child in children {
             let to = target.join(child.file_name());
-            skipped += place(&child.path(), &to, moving, conflict, job)?;
+            skipped += self.place(&child.path(), &to)?;
         }
-        if moving && skipped == 0 {
+        if self.moving && skipped == 0 {
             fs::remove_dir(src)?;
         }
-    } else {
-        copy_file(src, &target, &meta, job)?;
-        if moving {
+        self.job.item_done();
+        Ok(skipped)
+    }
+
+    /// The copy of the file `src` is in place.
+    fn complete(&mut self, src: &Path) -> io::Result<()> {
+        if self.moving {
             fs::remove_file(src)?;
         }
+        self.journal.finished(src.as_os_str())?;
+        self.job.item_done();
+        Ok(())
     }
-    job.item_done();
-    Ok(skipped)
+}
+
+fn same_contents(a: &Path, b: &Path, job: &Job) -> io::Result<bool> {
+    let (mut x, mut y) = (File::open(a)?, File::open(b)?);
+    // Two names for one file must not count as a copy: a move would delete it.
+    let (m, n) = (x.metadata()?, y.metadata()?);
+    if m.len() != n.len() || (m.dev(), m.ino()) == (n.dev(), n.ino()) {
+        return Ok(false);
+    }
+    let (mut left, mut right) = (vec![0u8; 256 * 1024], vec![0u8; 256 * 1024]);
+    let mut remaining = m.len();
+    while remaining > 0 {
+        job.check()?;
+        let chunk = remaining.min(left.len() as u64) as usize;
+        x.read_exact(&mut left[..chunk])?;
+        y.read_exact(&mut right[..chunk])?;
+        if left[..chunk] != right[..chunk] {
+            return Ok(false);
+        }
+        remaining -= chunk as u64;
+    }
+    Ok(true)
 }
 
 /// Writes to a staging file first, so a failed or cancelled copy never leaves a
 /// truncated file or destroys the one being overwritten.
-fn copy_file(src: &Path, target: &Path, meta: &fs::Metadata, job: &Job) -> io::Result<()> {
+fn copy_file(
+    src: &Path,
+    target: &Path,
+    meta: &fs::Metadata,
+    job: &Job,
+    journal: &Journal,
+) -> io::Result<()> {
     if meta.file_type().is_symlink() {
         return Err(error(
             io::ErrorKind::Unsupported,
@@ -301,7 +391,7 @@ fn copy_file(src: &Path, target: &Path, meta: &fs::Metadata, job: &Job) -> io::R
             "Cannot copy a special file",
         ));
     }
-    let staging = staging_path(target);
+    let staging = journal.staging_path(target);
     let result = (|| {
         let mut input = File::open(src)?;
         let mut output = OpenOptions::new()

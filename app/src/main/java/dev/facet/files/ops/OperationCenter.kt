@@ -1,0 +1,211 @@
+package dev.facet.files.ops
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.facet.files.core.Native
+import java.io.File
+import java.util.concurrent.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class Status { QUEUED, RUNNING, PAUSED, INTERRUPTED, FAILED }
+
+class Operation(val spec: OperationSpec, initial: Status) {
+    var status by mutableStateOf(initial)
+    var done by mutableStateOf(0L)
+    var total by mutableStateOf(0L)
+    var items by mutableStateOf(0L)
+    var error by mutableStateOf<String?>(null)
+
+    /** The native job while running, otherwise 0. */
+    var job = 0L
+    var cancelRequested = false
+    var stopRequested = false
+
+    val active get() = status == Status.QUEUED || status == Status.RUNNING || status == Status.PAUSED
+}
+
+data class Completion(val message: String, val success: Boolean)
+
+/**
+ * The queue of file operations. One runs at a time, in this process, kept alive
+ * by [OperationService]. Each is saved to disk until it succeeds or is thrown
+ * away. Everything here is called on the main thread.
+ */
+object OperationCenter {
+    val operations = mutableStateListOf<Operation>()
+    /** The latest finished operation, until the UI has shown it. */
+    var completion by mutableStateOf<Completion?>(null)
+
+    private val scope = MainScope()
+    private var worker: Job? = null
+    private var context: Context? = null
+    private lateinit var folder: File
+
+    fun init(appContext: Context) {
+        if (context != null) return
+        context = appContext.applicationContext
+        folder = File(appContext.filesDir, "operations").apply { mkdirs() }
+        // Anything still on disk was cut off when the process last ended. It is
+        // not restarted until the user says so: files may have changed since.
+        folder.listFiles { file -> file.extension == "json" }.orEmpty().sortedBy { it.name }.forEach { file ->
+            try {
+                operations.add(Operation(OperationSpec.fromJson(file.readText()), Status.INTERRUPTED))
+            } catch (e: Exception) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun specFile(id: String) = File(folder, "$id.json")
+    private fun recordFile(id: String) = File(folder, "$id.log")
+
+    fun enqueue(type: OperationType, sources: List<String>, dest: String = "", conflict: Int = 0) {
+        val id = "${System.currentTimeMillis()}x${(1000..9999).random()}"
+        val spec = OperationSpec(id, type, sources, dest, conflict)
+        try {
+            val temp = File(folder, "$id.tmp")
+            temp.writeText(spec.toJson())
+            check(temp.renameTo(specFile(id)))
+        } catch (e: Exception) {
+            completion = Completion("Could not save the operation: ${e.message}", false)
+            return
+        }
+        operations.add(Operation(spec, Status.QUEUED))
+        start()
+    }
+
+    fun pause(operation: Operation) {
+        if (operation.status != Status.RUNNING && operation.status != Status.QUEUED) return
+        operation.status = Status.PAUSED
+        if (operation.job != 0L) Native.jobPause(operation.job, true)
+    }
+
+    /** Continues a paused operation, or restarts an interrupted or failed one. */
+    fun resume(operation: Operation) {
+        if (operation.job != 0L) {
+            operation.status = Status.RUNNING
+            Native.jobPause(operation.job, false)
+        } else {
+            operation.status = Status.QUEUED
+            operation.error = null
+        }
+        start()
+    }
+
+    /** Stops for good. Originals are never removed; finished copies are kept. */
+    fun cancel(operation: Operation) {
+        if (operation.job != 0L) {
+            operation.cancelRequested = true
+            Native.jobCancel(operation.job)
+        } else {
+            discard(operation)
+        }
+    }
+
+    /** The system is stopping background work: keep everything resumable. */
+    fun interruptAll() {
+        operations.filter { it.active }.forEach {
+            if (it.job != 0L) {
+                it.stopRequested = true
+                Native.jobCancel(it.job)
+            } else {
+                it.status = Status.INTERRUPTED
+            }
+        }
+    }
+
+    private fun discard(operation: Operation) {
+        operations.remove(operation)
+        val id = operation.spec.id
+        scope.launch(Dispatchers.IO) {
+            val record = recordFile(id)
+            // If the drive is missing, there is nothing we can clean up.
+            if (record.exists()) runCatching { Native.discardJournal(record.path, id) }
+            record.delete()
+            specFile(id).delete()
+        }
+    }
+
+    private fun start() {
+        val app = context ?: return
+        try {
+            app.startForegroundService(Intent(app, OperationService::class.java))
+        } catch (e: IllegalStateException) {
+            // Not allowed right now: the work still runs while the app is open.
+        }
+        if (worker?.isActive == true) return
+        worker = scope.launch {
+            while (true) {
+                val next = operations.firstOrNull { it.status == Status.QUEUED } ?: break
+                run(next)
+            }
+        }
+    }
+
+    private suspend fun run(operation: Operation) {
+        val job = Native.jobNew()
+        operation.job = job
+        operation.cancelRequested = false
+        operation.stopRequested = false
+        operation.status = Status.RUNNING
+        val poller = scope.launch {
+            while (true) {
+                delay(300)
+                val (done, total, items) = Native.jobProgress(job)
+                operation.done = done
+                operation.total = total
+                operation.items = items
+            }
+        }
+        try {
+            val message = withContext(Dispatchers.IO) { execute(operation.spec, job) }
+            operations.remove(operation)
+            recordFile(operation.spec.id).delete()
+            specFile(operation.spec.id).delete()
+            completion = Completion(message, true)
+        } catch (e: CancellationException) {
+            if (operation.cancelRequested) {
+                discard(operation)
+                completion = Completion("${operation.spec.title} cancelled. Finished items were kept.", true)
+            } else {
+                operation.status = Status.INTERRUPTED
+            }
+        } catch (e: Exception) {
+            operation.status = Status.FAILED
+            operation.error = e.message ?: "Operation failed"
+            completion = Completion("${operation.spec.title} failed: ${operation.error}", false)
+        } finally {
+            poller.cancel()
+            operation.job = 0L
+            Native.jobFree(job)
+        }
+    }
+
+    private fun execute(spec: OperationSpec, job: Long): String {
+        val record = recordFile(spec.id).path
+        val sources = spec.sources.toTypedArray()
+        return when (spec.type) {
+            OperationType.COPY, OperationType.MOVE -> {
+                val moving = spec.type == OperationType.MOVE
+                val skipped = Native.transfer(sources, spec.dest, moving, spec.conflict, job, record, spec.id)
+                "${spec.title} finished" + if (skipped > 0) ", $skipped skipped" else ""
+            }
+            OperationType.DELETE -> {
+                Native.delete(sources, job)
+                "Deleted"
+            }
+            OperationType.COMPRESS -> "Created ${File(Native.compress(sources, spec.dest, job, record, spec.id)).name}"
+            OperationType.EXTRACT ->
+                "Extracted to ${File(Native.extract(sources.single(), spec.dest, job, record, spec.id)).name}"
+        }
+    }
+}

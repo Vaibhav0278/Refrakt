@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.facet.files.ops.OperationCenter
 import dev.facet.files.ui.Appearance
 import dev.facet.files.ui.FacetApp
 import dev.facet.files.ui.FacetTheme
@@ -40,6 +41,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val notificationRequest =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    /** Asked when first needed. Work continues either way; only the notification is hidden. */
+    private fun askToNotify() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -54,6 +67,8 @@ class MainActivity : ComponentActivity() {
                 val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             }
+            val working = OperationCenter.operations.any { it.active }
+            LaunchedEffect(working) { if (working) askToNotify() }
             val appearance = Appearance(
                 folderColor = model.folderColor?.let { androidx.compose.ui.graphics.Color(it) },
                 iconScale = model.iconScale,

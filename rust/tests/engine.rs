@@ -4,6 +4,7 @@ use std::path::Path;
 
 use facet_core::archive;
 use facet_core::job::Job;
+use facet_core::journal::Journal;
 use facet_core::list::{self, SortKey};
 use facet_core::ops::{self, Conflict};
 use tempfile::tempdir;
@@ -83,6 +84,7 @@ fn conflict_policies() {
             false,
             policy,
             &Job::default(),
+            &mut Journal::none(),
         )
         .unwrap();
         assert_eq!(read(&dst.join("f.txt")), expected);
@@ -107,6 +109,7 @@ fn moving_with_skip_keeps_the_skipped_source() {
         true,
         Conflict::Skip,
         &Job::default(),
+        &mut Journal::none(),
     )
     .unwrap();
     assert_eq!(skipped, 1);
@@ -127,7 +130,8 @@ fn refuses_copy_into_itself_and_duplicates_in_place() {
         &dir.join("sub"),
         false,
         Conflict::Overwrite,
-        &job
+        &job,
+        &mut Journal::none()
     )
     .is_err());
     ops::transfer(
@@ -136,6 +140,7 @@ fn refuses_copy_into_itself_and_duplicates_in_place() {
         false,
         Conflict::Overwrite,
         &job,
+        &mut Journal::none(),
     )
     .unwrap();
     assert_eq!(read(&t.path().join("dir (1)/sub/f")), "1");
@@ -145,6 +150,7 @@ fn refuses_copy_into_itself_and_duplicates_in_place() {
         true,
         Conflict::Overwrite,
         &job,
+        &mut Journal::none(),
     )
     .unwrap();
     assert!(dir.exists());
@@ -162,7 +168,8 @@ fn cancelled_copy_leaves_nothing_behind() {
         &t.path().join("d"),
         true,
         Conflict::KeepBoth,
-        &job
+        &job,
+        &mut Journal::none()
     )
     .is_err());
     assert!(t.path().join("f").exists());
@@ -190,9 +197,15 @@ fn zip_round_trip_never_overwrites() {
     write(&dir.join("sub/a.txt"), "hello");
     let job = Job::default();
     // Output inside the folder being compressed must not include itself.
-    let zip = archive::compress(std::slice::from_ref(&dir), &dir.join("docs.zip"), &job).unwrap();
+    let zip = archive::compress(
+        std::slice::from_ref(&dir),
+        &dir.join("docs.zip"),
+        &job,
+        &mut Journal::none(),
+    )
+    .unwrap();
     assert_eq!(archive::entries(&zip).unwrap().len(), 3);
-    let out = archive::extract(&zip, t.path(), &job).unwrap();
+    let out = archive::extract(&zip, t.path(), &job, &mut Journal::none()).unwrap();
     assert_eq!(out, t.path().join("docs (1)"));
     assert_eq!(read(&out.join("docs/sub/a.txt")), "hello");
 }
@@ -207,7 +220,13 @@ fn zip_slip_is_rejected_before_writing() {
     z.write_all(b"x").unwrap();
     z.finish().unwrap();
     fs::create_dir(t.path().join("out")).unwrap();
-    assert!(archive::extract(&path, &t.path().join("out"), &Job::default()).is_err());
+    assert!(archive::extract(
+        &path,
+        &t.path().join("out"),
+        &Job::default(),
+        &mut Journal::none()
+    )
+    .is_err());
     assert!(!t.path().join("escaped").exists());
     assert_eq!(fs::read_dir(t.path().join("out")).unwrap().count(), 0);
 }
@@ -231,4 +250,189 @@ fn batch_rename_swaps_and_is_all_or_nothing() {
     assert_eq!(read(&p("c")), "c");
     assert_eq!(read(&p("taken")), "taken");
     assert_eq!(fs::read_dir(t.path()).unwrap().count(), 4);
+}
+
+fn partials(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".refrakt-part")
+        })
+        .count()
+}
+
+/// Builds the state a killed process would leave behind: a pair is "about to
+/// write", a single path is "finished".
+fn journal_with(path: &Path, records: &[&[&Path]]) {
+    let mut bytes = Vec::new();
+    for record in records {
+        bytes.extend_from_slice(if record.len() == 2 { b"T\0" } else { b"D\0" });
+        for field in *record {
+            bytes.extend_from_slice(field.as_os_str().as_encoded_bytes());
+            bytes.push(0);
+        }
+    }
+    // A record cut off half way must be ignored.
+    bytes.extend_from_slice(b"T\0half");
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn resume_does_not_duplicate_and_removes_only_its_own_partials() {
+    let t = tempdir().unwrap();
+    let (src, dst, record) = (t.path().join("s"), t.path().join("d"), t.path().join("j"));
+    write(&src.join("done"), "1");
+    write(&src.join("renamed"), "22");
+    write(&src.join("todo"), "333");
+    write(&dst.join("s/done"), "1");
+    write(&dst.join("s/renamed"), "22"); // in place, but not yet marked done
+    write(&dst.join("s/.refrakt-part-7-file"), "half");
+    write(&dst.join("s/.refrakt-part-8-file"), "another operation");
+    journal_with(
+        &record,
+        &[
+            &[&src, &dst.join("s")],
+            &[&src.join("done"), &dst.join("s/done")],
+            &[&src.join("done")],
+            &[&src.join("renamed"), &dst.join("s/renamed")],
+        ],
+    );
+    let mut journal = Journal::open(&record, "7").unwrap();
+    ops::transfer(
+        std::slice::from_ref(&src),
+        &dst,
+        false,
+        Conflict::KeepBoth,
+        &Job::default(),
+        &mut journal,
+    )
+    .unwrap();
+    assert_eq!(fs::read_dir(&dst).unwrap().count(), 1, "no 's (1)'");
+    assert_eq!(read(&dst.join("s/todo")), "333");
+    assert!(!dst.join("s/renamed (1)").exists());
+    assert!(!dst.join("s/.refrakt-part-7-file").exists());
+    assert!(dst.join("s/.refrakt-part-8-file").exists());
+}
+
+#[test]
+fn resume_never_overwrites_a_changed_target_or_loses_a_moved_source() {
+    let t = tempdir().unwrap();
+    let (src, dst, record) = (t.path().join("f"), t.path().join("d"), t.path().join("j"));
+    write(&src, "mine");
+    write(&dst.join("f"), "edit"); // same size, different contents
+    journal_with(&record, &[&[&src, &dst.join("f")]]);
+    for _ in 0..2 {
+        // The second run finds the move already finished.
+        let mut journal = Journal::open(&record, "1").unwrap();
+        ops::transfer(
+            std::slice::from_ref(&src),
+            &dst,
+            true,
+            Conflict::KeepBoth,
+            &Job::default(),
+            &mut journal,
+        )
+        .unwrap();
+        assert_eq!(read(&dst.join("f")), "edit");
+        assert_eq!(read(&dst.join("f (1)")), "mine");
+        assert!(!src.exists());
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn pause_holds_work_until_resumed_and_cancel_wakes_it() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    for cancel in [false, true] {
+        let t = tempdir().unwrap();
+        write(&t.path().join("f"), "data");
+        fs::create_dir(t.path().join("d")).unwrap();
+        let job = Arc::new(Job::default());
+        job.set_paused(true);
+        let (worker_job, root) = (job.clone(), t.path().to_path_buf());
+        let worker = std::thread::spawn(move || {
+            ops::transfer(
+                &[root.join("f")],
+                &root.join("d"),
+                true,
+                Conflict::KeepBoth,
+                &worker_job,
+                &mut Journal::none(),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!worker.is_finished());
+        if cancel {
+            job.cancel();
+        } else {
+            job.set_paused(false);
+        }
+        assert_eq!(worker.join().unwrap().is_err(), cancel);
+        assert_eq!(t.path().join("f").exists(), cancel);
+        assert_eq!(partials(&t.path().join("d")), 0);
+    }
+}
+
+#[test]
+fn rerunning_extract_and_compress_creates_no_duplicates() {
+    let t = tempdir().unwrap();
+    write(&t.path().join("in/a"), "a");
+    write(&t.path().join("in/b"), "bb");
+    let (out, record) = (t.path().join("x.zip"), t.path().join("j1"));
+    let sources = [t.path().join("in")];
+    for _ in 0..2 {
+        let mut journal = Journal::open(&record, "3").unwrap();
+        assert_eq!(
+            archive::compress(&sources, &out, &Job::default(), &mut journal).unwrap(),
+            out
+        );
+    }
+    let record = t.path().join("j2");
+    for _ in 0..2 {
+        let mut journal = Journal::open(&record, "4").unwrap();
+        let root = archive::extract(&out, t.path(), &Job::default(), &mut journal).unwrap();
+        assert_eq!(root, t.path().join("x"));
+        assert_eq!(fs::read_dir(root.join("in")).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn retry_recopies_what_was_deleted_and_trusts_no_stranger() {
+    let t = tempdir().unwrap();
+    let (src, dst, record) = (t.path().join("s"), t.path().join("d"), t.path().join("j"));
+    write(&src.join("a"), "a");
+    fs::create_dir(&dst).unwrap();
+    for _ in 0..2 {
+        let mut journal = Journal::open(&record, "5").unwrap();
+        ops::transfer(
+            std::slice::from_ref(&src),
+            &dst,
+            false,
+            Conflict::KeepBoth,
+            &Job::default(),
+            &mut journal,
+        )
+        .unwrap();
+        assert_eq!(read(&dst.join("s/a")), "a");
+        fs::remove_dir_all(dst.join("s")).unwrap();
+    }
+    // A compress that never finished must not accept a file that appeared since.
+    let (out, record) = (t.path().join("x.zip"), t.path().join("j2"));
+    journal_with(&record, &[&[&out, &out]]);
+    write(&out, "not a zip");
+    let mut journal = Journal::open(&record, "6").unwrap();
+    let made = archive::compress(
+        std::slice::from_ref(&src),
+        &out,
+        &Job::default(),
+        &mut journal,
+    )
+    .unwrap();
+    assert_eq!(made, t.path().join("x (1).zip"));
+    assert_eq!(read(&out), "not a zip");
 }

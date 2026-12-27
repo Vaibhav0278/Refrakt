@@ -16,6 +16,7 @@ use jni::sys::{jboolean, jbyteArray, jint, jlong, jlongArray, jstring};
 use jni::JNIEnv;
 
 use crate::job::Job;
+use crate::journal::Journal;
 use crate::list::{Entry, SortKey};
 use crate::ops::Conflict;
 use crate::{archive, list, ops};
@@ -80,6 +81,17 @@ fn paths(env: &mut JNIEnv, array: &JObjectArray) -> io::Result<Vec<PathBuf>> {
         .collect()
 }
 
+/// An empty path means the operation is not recorded.
+fn journal(env: &mut JNIEnv, file: &JString, tag: &JString) -> io::Result<Journal> {
+    let file = string(env, file)?;
+    let tag = string(env, tag)?;
+    if file.is_empty() {
+        Ok(Journal::none())
+    } else {
+        Journal::open(Path::new(&file), &tag)
+    }
+}
+
 fn java_string(env: &mut JNIEnv, s: &str) -> io::Result<jstring> {
     Ok(env.new_string(s).map_err(java_error)?.into_raw())
 }
@@ -132,6 +144,24 @@ native!(
     (),
     {
         job(id).cancel();
+        Ok(())
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_jobPause(_env, id: jlong, paused: jboolean) -> (),
+    (),
+    {
+        job(id).set_paused(paused != 0);
+        Ok(())
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_discardJournal(env, file: JString<'l>, tag: JString<'l>) -> (),
+    (),
+    {
+        journal(env, &file, &tag)?.sweep();
         Ok(())
     }
 );
@@ -296,17 +326,22 @@ native!(
         moving: jboolean,
         conflict: jint,
         id: jlong,
+        record: JString<'l>,
+        tag: JString<'l>,
     ) -> jlong,
     0,
     {
         let sources = paths(env, &sources)?;
         let dest = path(env, &dest)?;
+        let mut journal = journal(env, &record, &tag)?;
+        let conflict = Conflict::from_code(conflict);
         let skipped = ops::transfer(
             &sources,
             &dest,
             moving != 0,
-            Conflict::from_code(conflict),
+            conflict,
             &job(id),
+            &mut journal,
         )?;
         Ok(skipped as jlong)
     }
@@ -328,12 +363,15 @@ native!(
         file: JString<'l>,
         parent: JString<'l>,
         id: jlong,
+        record: JString<'l>,
+        tag: JString<'l>,
     ) -> jstring,
     std::ptr::null_mut(),
     {
         let file = path(env, &file)?;
         let parent = path(env, &parent)?;
-        let out = archive::extract(&file, Path::new(&parent), &job(id))?;
+        let mut journal = journal(env, &record, &tag)?;
+        let out = archive::extract(&file, Path::new(&parent), &job(id), &mut journal)?;
         java_string(env, &out.to_string_lossy())
     }
 );
@@ -344,12 +382,15 @@ native!(
         sources: JObjectArray<'l>,
         output: JString<'l>,
         id: jlong,
+        record: JString<'l>,
+        tag: JString<'l>,
     ) -> jstring,
     std::ptr::null_mut(),
     {
         let sources = paths(env, &sources)?;
         let output = path(env, &output)?;
-        let out = archive::compress(&sources, &output, &job(id))?;
+        let mut journal = journal(env, &record, &tag)?;
+        let out = archive::compress(&sources, &output, &job(id), &mut journal)?;
         java_string(env, &out.to_string_lossy())
     }
 );

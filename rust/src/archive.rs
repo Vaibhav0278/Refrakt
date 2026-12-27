@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::job::Job;
+use crate::journal::Journal;
 use crate::list::{self, Entry};
 use crate::ops;
 
@@ -36,7 +38,13 @@ pub fn entries(archive: &Path) -> io::Result<Vec<Entry>> {
 
 /// Extracts into a new folder beside nothing that already exists, so nothing is
 /// ever overwritten. Returns that folder.
-pub fn extract(archive: &Path, parent: &Path, job: &Job) -> io::Result<PathBuf> {
+pub fn extract(
+    archive: &Path,
+    parent: &Path,
+    job: &Job,
+    journal: &mut Journal,
+) -> io::Result<PathBuf> {
+    journal.sweep();
     let mut zip = ZipArchive::new(File::open(archive)?).map_err(zip_error)?;
     let mut total = 0u64;
     for i in 0..zip.len() {
@@ -52,9 +60,18 @@ pub fn extract(archive: &Path, parent: &Path, job: &Job) -> io::Result<PathBuf> 
     }
     job.total_bytes.store(total, Relaxed);
 
-    let stem = archive.file_stem().unwrap_or_default();
-    let root = ops::unique(&parent.join(stem));
-    fs::create_dir(&root)?;
+    // A resumed run fills the same folder again.
+    let resumed = journal.resumed();
+    let key = archive.as_os_str();
+    let root = match journal.target(key) {
+        Some(root) => root,
+        None => {
+            let root = ops::unique(&parent.join(archive.file_stem().unwrap_or_default()));
+            journal.starting(key, &root)?;
+            root
+        }
+    };
+    fs::create_dir_all(&root)?;
     let result = (|| {
         for i in 0..zip.len() {
             job.check()?;
@@ -69,18 +86,36 @@ pub fn extract(archive: &Path, parent: &Path, job: &Job) -> io::Result<PathBuf> 
             let target = root.join(relative);
             if f.is_dir() {
                 fs::create_dir_all(&target)?;
-            } else {
-                if let Some(dir) = target.parent() {
-                    fs::create_dir_all(dir)?;
-                }
-                // Archives may repeat a name; keep both.
-                let target = ops::unique(&target);
+                job.item_done();
+                continue;
+            }
+            let item = OsString::from(format!("entry:{i}"));
+            // A recorded file that exists is complete: it was renamed into place.
+            if journal.target(&item).is_some_and(|t| t.exists()) {
+                job.done_bytes.fetch_add(f.size(), Relaxed);
+                continue;
+            }
+            if let Some(dir) = target.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            // Archives may repeat a name; keep both.
+            let target = ops::unique(&target);
+            journal.starting(&item, &target)?;
+            let staging = journal.staging_path(&target);
+            let written = (|| {
                 let mut out = OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(target)?;
+                    .open(&staging)?;
                 job.pump(&mut f, &mut out)?;
+                out.sync_all()?;
+                fs::rename(&staging, &target)
+            })();
+            if written.is_err() {
+                let _ = fs::remove_file(&staging);
             }
+            written?;
+            journal.finished(&item)?;
             job.item_done();
         }
         Ok(())
@@ -88,22 +123,41 @@ pub fn extract(archive: &Path, parent: &Path, job: &Job) -> io::Result<PathBuf> 
     match result {
         Ok(()) => Ok(root),
         Err(e) => {
-            // The folder is ours alone, so removing it is safe.
-            let _ = fs::remove_dir_all(&root);
+            // A failure can be retried, so it keeps what it has. A cancel removes
+            // the folder, but only if this run made it: after a resume the user
+            // may have seen it and put files of their own inside.
+            if job.is_cancelled() && !resumed {
+                let _ = fs::remove_dir_all(&root);
+            }
             Err(e)
         }
     }
 }
 
 /// Zips `sources` into `output` (made unique if taken). Symlinks are left out.
-pub fn compress(sources: &[PathBuf], output: &Path, job: &Job) -> io::Result<PathBuf> {
+pub fn compress(
+    sources: &[PathBuf],
+    output: &Path,
+    job: &Job,
+    journal: &mut Journal,
+) -> io::Result<PathBuf> {
+    journal.sweep();
+    let key = output.as_os_str();
+    // Only trust a finished mark: a file of that name may be someone else's.
+    if let Some(made) = journal
+        .target(key)
+        .filter(|t| journal.is_done(key) && t.exists())
+    {
+        return Ok(made);
+    }
     let total = sources
         .iter()
         .try_fold(0, |sum, s| list::stats(s, job).map(|st| sum + st.bytes))?;
     job.total_bytes.store(total, Relaxed);
 
     let output = ops::unique(output);
-    let staging = ops::staging_path(&output);
+    journal.starting(key, &output)?;
+    let staging = journal.staging_path(&output);
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -115,7 +169,8 @@ pub fn compress(sources: &[PathBuf], output: &Path, job: &Job) -> io::Result<Pat
             add(&mut zip, base, src, &staging, job)?;
         }
         zip.finish().map_err(zip_error)?.sync_all()?;
-        fs::rename(&staging, &output)
+        fs::rename(&staging, &output)?;
+        journal.finished(key)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&staging);

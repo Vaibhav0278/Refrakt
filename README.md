@@ -11,6 +11,8 @@ the code is written from scratch (Prism is GPLv3 and none of it is used here).
 - Recursive search, largest-files finder, storage usage
 - ZIP browse, extract and create
 - Properties with folder size and SHA-256
+- Copy, move, delete and zip run in a queue with a progress notification, pause and resume;
+  interrupted work can be resumed or discarded
 - Previews for images, video, PDF, text and APK files; split view
 - Image and PDF viewers, small-text editor, open with and share
 - Batch rename (numbering, find and replace, prefix and suffix)
@@ -18,8 +20,8 @@ the code is written from scratch (Prism is GPLv3 and none of it is used here).
 
 ## Not included (yet)
 Built-in audio and video players (files open in other apps), syntax highlighting,
-an app/APK manager, a trash bin, and a foreground service: a long copy can be stopped
-by Android if the app stays in the background.
+an app/APK manager and a trash bin. Android 15+ allows about six hours a day of
+background work of this kind; after that, operations wait to be resumed.
 
 ## Build
 

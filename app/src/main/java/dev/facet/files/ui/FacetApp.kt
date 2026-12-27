@@ -68,6 +68,7 @@ import dev.facet.files.core.Entry
 import dev.facet.files.core.FileKind
 import dev.facet.files.core.SortKey
 import dev.facet.files.core.kind
+import dev.facet.files.ops.OperationCenter
 
 @Composable
 fun FacetApp(model: FilesViewModel) {
@@ -88,6 +89,15 @@ fun FacetApp(model: FilesViewModel) {
         }
     }
 
+    LaunchedEffect(OperationCenter.completion) {
+        OperationCenter.completion?.let {
+            model.message = it.message
+            model.outcome = it.success
+            OperationCenter.completion = null
+            model.refresh()
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         when (val overlay = model.overlay) {
             null -> Browser(model)
@@ -98,10 +108,10 @@ fun FacetApp(model: FilesViewModel) {
             is Overlay.Text -> TextScreen(model, overlay)
             is Overlay.Pdf -> PdfScreen(model, overlay.entry)
             Overlay.Settings -> SettingsScreen(model)
+            Overlay.Operations -> OperationsScreen { model.overlay = null }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
     }
-    model.operation?.let { ProgressDialog(it, model::cancelOperation) }
 }
 
 @Composable
@@ -180,6 +190,7 @@ private fun Browser(model: FilesViewModel) {
                                         })
                                     }
                                     add((if (model.showHidden) "Hide hidden files" else "Show hidden files") to model::toggleHidden)
+                                    add("File operations" to { model.overlay = Overlay.Operations })
                                     add("Settings" to { model.overlay = Overlay.Settings })
                                 },
                             )
@@ -193,9 +204,16 @@ private fun Browser(model: FilesViewModel) {
         },
         bottomBar = {
             val clip = model.clipboard
-            when {
-                selecting -> SelectionBar(model) { dialog = it }
-                clip != null && path != null -> PasteBar(model, clip) { dialog = BrowserDialog.PasteConflict }
+            val hasBar = selecting || (clip != null && path != null)
+            Column {
+                // Without a bar below it, the strip must clear the system navigation itself.
+                OperationsStrip(if (hasBar) Modifier else Modifier.navigationBarsPadding()) {
+                    model.overlay = Overlay.Operations
+                }
+                when {
+                    selecting -> SelectionBar(model) { dialog = it }
+                    clip != null && path != null -> PasteBar(model, clip) { dialog = BrowserDialog.PasteConflict }
+                }
             }
         },
         floatingActionButton = {

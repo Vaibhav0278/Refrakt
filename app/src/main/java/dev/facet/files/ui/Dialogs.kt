@@ -3,10 +3,8 @@ package dev.facet.files.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -19,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.facet.files.FilesViewModel
-import dev.facet.files.Operation
 import dev.facet.files.core.Conflict
 import dev.facet.files.core.Entry
 import dev.facet.files.core.Native
@@ -176,26 +173,5 @@ private fun PropertiesDialog(entry: Entry, close: () -> Unit) {
         dismissButton = {
             if (!entry.isDir && !wantHash) TextButton(onClick = { wantHash = true }) { Text("SHA-256") }
         },
-    )
-}
-
-@Composable
-fun ProgressDialog(operation: Operation, cancel: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text(operation.title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (operation.total > 0) {
-                    val fraction = (operation.done.toFloat() / operation.total).coerceIn(0f, 1f)
-                    LinearProgressIndicator(progress = { fraction }, Modifier.fillMaxWidth())
-                    Text("${formatSize(operation.done)} of ${formatSize(operation.total)}")
-                } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("${operation.items} items")
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = cancel) { Text("Cancel") } },
     )
 }

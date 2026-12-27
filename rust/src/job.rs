@@ -1,10 +1,12 @@
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
 
-/// Progress counters and a cancel flag shared between a worker and the UI.
+/// Progress counters and pause/cancel flags shared between a worker and the UI.
 #[derive(Default)]
 pub struct Job {
     cancelled: AtomicBool,
+    paused: AtomicBool,
     pub done_bytes: AtomicU64,
     pub total_bytes: AtomicU64,
     pub done_items: AtomicU64,
@@ -15,11 +17,19 @@ impl Job {
         self.cancelled.store(true, Relaxed);
     }
 
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Relaxed);
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Relaxed)
     }
 
+    /// Called between units of work: waits while paused, fails once cancelled.
     pub fn check(&self) -> io::Result<()> {
+        while self.paused.load(Relaxed) && !self.is_cancelled() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         if self.is_cancelled() {
             Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED))
         } else {
@@ -31,7 +41,7 @@ impl Job {
         self.done_items.fetch_add(1, Relaxed);
     }
 
-    /// `io::copy` with progress reporting and cancellation between chunks.
+    /// `io::copy` with progress reporting, pausing and cancellation between chunks.
     pub fn pump(&self, from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
         let mut buf = vec![0u8; 256 * 1024];
         loop {

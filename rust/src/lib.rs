@@ -3,6 +3,7 @@
 
 pub mod archive;
 pub mod job;
+pub mod journal;
 pub mod list;
 pub mod ops;
 

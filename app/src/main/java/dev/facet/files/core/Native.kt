@@ -9,6 +9,9 @@ object Native {
     @JvmStatic external fun jobNew(): Long
     @JvmStatic external fun jobCancel(id: Long)
     @JvmStatic external fun jobFree(id: Long)
+    @JvmStatic external fun jobPause(id: Long, paused: Boolean)
+    /** Deletes the partial files of an operation that will not be resumed. */
+    @JvmStatic external fun discardJournal(record: String, tag: String)
     /** [doneBytes, totalBytes, doneItems] */
     @JvmStatic external fun jobProgress(id: Long): LongArray
 
@@ -24,10 +27,16 @@ object Native {
     /** Renames all of them or none. */
     @JvmStatic external fun renameMany(paths: Array<String>, names: Array<String>)
     @JvmStatic external fun delete(paths: Array<String>, job: Long)
+    // transfer, extract and compress write what they do to [record], so that they
+    // can be resumed. [tag] is the operation's unique id.
     /** Returns the number of skipped items. */
-    @JvmStatic external fun transfer(sources: Array<String>, dest: String, moving: Boolean, conflict: Int, job: Long): Long
+    @JvmStatic external fun transfer(
+        sources: Array<String>, dest: String, moving: Boolean, conflict: Int, job: Long, record: String, tag: String,
+    ): Long
 
     @JvmStatic external fun zipEntries(path: String): ByteArray
-    @JvmStatic external fun extract(path: String, parent: String, job: Long): String
-    @JvmStatic external fun compress(sources: Array<String>, output: String, job: Long): String
+    @JvmStatic external fun extract(path: String, parent: String, job: Long, record: String, tag: String): String
+    @JvmStatic external fun compress(
+        sources: Array<String>, output: String, job: Long, record: String, tag: String,
+    ): String
 }

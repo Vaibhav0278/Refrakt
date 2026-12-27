@@ -16,6 +16,8 @@ import dev.facet.files.core.Native
 import dev.facet.files.core.SortKey
 import dev.facet.files.core.decodeEntries
 import dev.facet.files.core.withJob
+import dev.facet.files.ops.OperationCenter
+import dev.facet.files.ops.OperationType
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -43,13 +45,12 @@ class Tab(val id: Int) {
 
 data class Clipboard(val paths: List<String>, val moving: Boolean)
 
-data class Operation(val title: String, val job: Long, val done: Long = 0, val total: Long = 0, val items: Long = 0)
-
 data class Volume(val name: String, val path: String)
 
 enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
 
 sealed interface Overlay {
+    data object Operations : Overlay
     data object Settings : Overlay
     data class Pdf(val entry: Entry) : Overlay
     data class Search(val root: String) : Overlay
@@ -62,6 +63,10 @@ sealed interface Overlay {
 private const val MAX_TEXT_BYTES = 512 * 1024
 
 class FilesViewModel(app: Application) : AndroidViewModel(app) {
+    init {
+        OperationCenter.init(app)
+    }
+
     private val prefs = app.getSharedPreferences("facet", Context.MODE_PRIVATE)
     private var nextTab = 1
 
@@ -95,8 +100,6 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     var clipboard by mutableStateOf<Clipboard?>(null)
-    var operation by mutableStateOf<Operation?>(null)
-        private set
     var message by mutableStateOf<String?>(null)
     /** Set when an action finishes (true = success) so the UI can vibrate. */
     var outcome by mutableStateOf<Boolean?>(null)
@@ -283,60 +286,15 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     // File operations
 
-    /** Runs one long operation at a time, publishing its progress. */
-    private fun startOperation(title: String, onSuccess: () -> Unit = {}, block: (Long) -> String?) {
-        if (operation != null) {
-            message = "Another operation is still running"
-            return
-        }
-        // Claim the slot before the coroutine starts, so a double tap cannot start two.
-        operation = Operation(title, 0)
-        viewModelScope.launch {
-            var poller: Job? = null
-            try {
-                val result = withJob(
-                    onStart = { id ->
-                        operation = Operation(title, id)
-                        poller = viewModelScope.launch {
-                            while (true) {
-                                delay(200)
-                                val (done, total, items) = Native.jobProgress(id)
-                                operation = operation?.copy(done = done, total = total, items = items)
-                            }
-                        }
-                    },
-                    block = block,
-                )
-                onSuccess()
-                message = result
-                outcome = true
-            } catch (e: CancellationException) {
-                message = "Cancelled. Items already processed were kept."
-            } catch (e: Exception) {
-                message = e.message ?: "Operation failed"
-                outcome = false
-            } finally {
-                poller?.cancel()
-                operation = null
-                refresh()
-            }
-        }
-    }
-
-    fun cancelOperation() {
-        operation?.let { Native.jobCancel(it.job) }
-    }
+    // Long operations go to the queue, which outlives this screen.
 
     fun paste(conflict: Conflict) {
         val clip = clipboard ?: return
         val dest = tab.path ?: return
-        startOperation(
-            if (clip.moving) "Moving" else "Copying",
-            onSuccess = { if (clip.moving && clipboard == clip) clipboard = null },
-        ) { job ->
-            val skipped = Native.transfer(clip.paths.toTypedArray(), dest, clip.moving, conflict.ordinal, job)
-            if (skipped > 0) "Done, $skipped skipped" else "Done"
-        }
+        val type = if (clip.moving) OperationType.MOVE else OperationType.COPY
+        OperationCenter.enqueue(type, clip.paths, dest, conflict.ordinal)
+        // Moved items can only be moved once.
+        if (clip.moving) clipboard = null
     }
 
     fun hasConflicts(): Boolean {
@@ -349,25 +307,19 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun delete(paths: List<String>) {
         tab.selection = emptySet()
-        startOperation("Deleting") { job ->
-            Native.delete(paths.toTypedArray(), job)
-            "Deleted"
-        }
+        OperationCenter.enqueue(OperationType.DELETE, paths)
     }
 
     fun compress(paths: List<String>, name: String) {
         val dest = tab.path ?: return
         tab.selection = emptySet()
-        startOperation("Compressing") { job ->
-            val out = Native.compress(paths.toTypedArray(), File(dest, name).path, job)
-            "Created ${File(out).name}"
-        }
+        OperationCenter.enqueue(OperationType.COMPRESS, paths, File(dest, name).path)
     }
 
     fun extract(path: String) {
         val parent = File(path).parent ?: return
         overlay = null
-        startOperation("Extracting") { job -> "Extracted to ${File(Native.extract(path, parent, job)).name}" }
+        OperationCenter.enqueue(OperationType.EXTRACT, listOf(path), parent)
     }
 
     fun create(name: String, isDir: Boolean) = quick {
