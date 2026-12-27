@@ -34,6 +34,9 @@ class Tab(val id: Int) {
     var error by mutableStateOf<String?>(null)
     var selection by mutableStateOf<Set<String>>(emptySet())
     var scroll by mutableStateOf(LazyGridState())
+    /** The item the user asked to be shown, and whether it still needs scrolling to. */
+    var highlight by mutableStateOf<String?>(null)
+    var scrollPending = false
     val history = HashMap<String, LazyGridState>()
     var loader: Job? = null
 }
@@ -98,8 +101,19 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     // Navigation
 
+    /** Opens the folder containing [path], then scrolls to and highlights it. */
+    fun reveal(path: String) {
+        val parent = File(path).parent ?: return
+        open(parent)
+        tab.highlight = path
+        tab.scrollPending = true
+        // Load again so that a hidden target is included.
+        load(tab)
+    }
+
     fun open(path: String) {
         val tab = tab
+        tab.highlight = null
         tab.path?.let { tab.history[it] = tab.scroll }
         tab.scroll = tab.history.remove(path) ?: LazyGridState()
         tab.path = path
@@ -111,6 +125,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     fun goHome() {
         tab.loader?.cancel()
         tab.path = null
+        tab.highlight = null
         tab.selection = emptySet()
         tab.loading = false
         tab.error = null
@@ -137,10 +152,11 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         val path = tab.path ?: return
         tab.loader?.cancel()
         tab.loading = true
+        val hidden = showHidden || tab.highlight?.let { File(it).name.startsWith(".") } == true
         tab.loader = viewModelScope.launch {
             try {
                 val found = withContext(Dispatchers.IO) {
-                    decodeEntries(Native.list(path, sortKey.ordinal, ascending, showHidden))
+                    decodeEntries(Native.list(path, sortKey.ordinal, ascending, hidden))
                 }
                 tab.entries = found
                 tab.selection = tab.selection.intersect(found.mapTo(HashSet()) { it.path })

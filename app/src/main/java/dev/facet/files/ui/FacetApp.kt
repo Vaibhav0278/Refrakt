@@ -115,6 +115,16 @@ private fun Browser(model: FilesViewModel) {
     val context = LocalContext.current
     val haptics = rememberHaptics()
 
+    LaunchedEffect(tab, tab.highlight, tab.entries) {
+        if (!tab.scrollPending) return@LaunchedEffect
+        val index = tab.entries.indexOfFirst { it.path == tab.highlight }
+        if (index >= 0) {
+            tab.scrollPending = false
+            // Leave a little context above the item.
+            tab.scroll.scrollToItem((index - 2).coerceAtLeast(0))
+        }
+    }
+
     BackHandler {
         when {
             selecting -> tab.selection = emptySet()
@@ -227,14 +237,18 @@ private fun Browser(model: FilesViewModel) {
                 FileGrid(
                     entries = tab.entries,
                     selection = tab.selection,
+                    highlight = tab.highlight,
+                    roots = model.volumes.mapTo(HashSet()) { it.path },
                     grid = model.grid,
                     state = tab.scroll,
                     onClick = { entry ->
                         haptics.tap()
+                        tab.highlight = null
                         if (selecting) toggle(model, entry) else openEntry(model, context, entry)
                     },
                     onLongClick = {
                         haptics.select()
+                        tab.highlight = null
                         toggle(model, it)
                     },
                 )

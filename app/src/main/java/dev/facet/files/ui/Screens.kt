@@ -300,6 +300,7 @@ private fun ResultList(model: FilesViewModel, results: Results, empty: String) {
         if (note != null) Text(note, Modifier.padding(24.dp))
         FileGrid(
             entries = results.entries,
+            roots = model.volumes.mapTo(HashSet()) { it.path },
             subtitle = { "${if (it.isDir) "Folder" else formatSize(it.size)} · ${File(it.path).parent}" },
             onClick = {
                 haptics.tap()
@@ -308,10 +309,8 @@ private fun ResultList(model: FilesViewModel, results: Results, empty: String) {
             // Long press reveals the item in its folder.
             onLongClick = { entry ->
                 haptics.select()
-                File(entry.path).parent?.let {
-                    model.overlay = null
-                    model.open(it)
-                }
+                model.overlay = null
+                model.reveal(entry.path)
             },
         )
     }
