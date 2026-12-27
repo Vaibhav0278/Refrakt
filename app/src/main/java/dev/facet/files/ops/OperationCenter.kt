@@ -152,8 +152,18 @@ object OperationCenter {
         )
     }
 
+    /**
+     * The service is about to stop itself. Anything queued from now on must start
+     * it again, and must not be interrupted when the old one is destroyed.
+     */
+    fun serviceStopping() {
+        serviceActive = false
+    }
+
     /** A service that disappears unexpectedly must not leave the queue running unprotected. */
     fun serviceStopped() {
+        // Already handled if it said it was stopping, or never started.
+        if (!serviceActive) return
         serviceActive = false
         serviceStarting = false
         if (operations.any { it.active }) interruptAll()
@@ -203,6 +213,8 @@ object OperationCenter {
         operation.job = job
         operation.cancelRequested = false
         operation.status = Status.RUNNING
+        // An extract that has run before keeps its files when cancelled.
+        val resumed = recordFile(operation.spec.id).length() > 0
         val poller = scope.launch {
             while (true) {
                 delay(300)
@@ -221,10 +233,12 @@ object OperationCenter {
         } catch (e: CancellationException) {
             if (operation.cancelRequested) {
                 discard(operation)
-                val message = if (operation.spec.type == OperationType.DELETE) {
-                    "Delete cancelled. Items already deleted cannot be restored; remaining items were left in place."
-                } else {
-                    "${operation.spec.title} cancelled. Finished items were kept."
+                val message = when {
+                    operation.spec.type == OperationType.DELETE ->
+                        "Delete cancelled. Items already deleted cannot be restored; remaining items were left in place."
+                    operation.spec.type == OperationType.EXTRACT && !resumed ->
+                        "Extract cancelled. The partly extracted files were removed."
+                    else -> "${operation.spec.title} cancelled. Finished items were kept."
                 }
                 completion = Completion(message, true)
             } else {

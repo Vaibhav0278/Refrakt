@@ -87,6 +87,7 @@ class OperationService : Service() {
             }
             showResult()
             ServiceCompat.stopForeground(this@OperationService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            OperationCenter.serviceStopping()
             stopSelf(startId)
         }
         return START_NOT_STICKY
@@ -95,6 +96,7 @@ class OperationService : Service() {
     /** Android 15 limits how long this may run in the background. */
     override fun onTimeout(startId: Int, fgsType: Int) {
         OperationCenter.interruptAll()
+        OperationCenter.serviceStopping()
         stopSelf()
     }
 
