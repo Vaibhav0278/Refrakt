@@ -282,6 +282,7 @@ impl Transfer<'_> {
         let mut target = earlier.clone().unwrap_or_else(|| wanted.to_path_buf());
         let existing = fs::symlink_metadata(&target).ok();
 
+        let mut replace = false;
         if let Some(existing) = &existing {
             let folders = meta.is_dir() && existing.is_dir();
             if earlier.is_some() {
@@ -296,7 +297,8 @@ impl Transfer<'_> {
                 }
                 // Something else is there now. Only "replace" may overwrite it.
                 let replaceable =
-                    self.conflict == Conflict::Overwrite && !meta.is_dir() && !existing.is_dir();
+                    self.journal.is_replacing(key) && !meta.is_dir() && !existing.is_dir();
+                replace = !folders && replaceable;
                 if !folders && !replaceable {
                     target = unique(wanted);
                 }
@@ -310,11 +312,14 @@ impl Transfer<'_> {
                             format!("Cannot replace a file with a folder: {}", target.display()),
                         ));
                     }
-                    Conflict::Overwrite => {}
+                    Conflict::Overwrite => replace = !meta.is_dir(),
                 }
             }
         }
         self.journal.starting(key, &target)?;
+        if replace {
+            self.journal.replacing(key)?;
+        }
 
         // A rename is instant; it only fails across volumes or when merging.
         if self.moving && !(meta.is_dir() && exists(&target)) {
@@ -328,7 +333,6 @@ impl Transfer<'_> {
         }
 
         if !meta.is_dir() {
-            let replace = self.conflict == Conflict::Overwrite;
             let skip = self.conflict == Conflict::Skip;
             let copied = copy_file(src, &target, &meta, self.job, self.journal, replace, skip)?;
             return if copied {
@@ -349,7 +353,10 @@ impl Transfer<'_> {
         }
         if self.moving && skipped == 0 {
             self.journal.leaving(key)?;
-            fs::remove_dir(src)?;
+            if let Err(e) = fs::remove_dir(src) {
+                self.journal.stayed(key)?;
+                return Err(e);
+            }
         }
         self.job.item_done();
         Ok(skipped)
@@ -358,8 +365,12 @@ impl Transfer<'_> {
     /// The copy of the file `src` is in place.
     fn complete(&mut self, src: &Path) -> io::Result<()> {
         if self.moving {
-            self.journal.leaving(src.as_os_str())?;
-            fs::remove_file(src)?;
+            let key = src.as_os_str();
+            self.journal.leaving(key)?;
+            if let Err(e) = fs::remove_file(src) {
+                self.journal.stayed(key)?;
+                return Err(e);
+            }
         }
         self.journal.finished(src.as_os_str())?;
         self.job.item_done();

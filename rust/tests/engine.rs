@@ -543,3 +543,29 @@ fn resume_trusts_only_what_it_can_prove() {
     }
     assert_eq!(read(&dst.join("f")), "edited");
 }
+
+#[test]
+fn replace_does_not_cover_a_file_that_appeared_later() {
+    let t = tempdir().unwrap();
+    let (src, dst) = (t.path().join("f"), t.path().join("d"));
+    write(&src, &"x".repeat(4_000_000));
+    fs::create_dir(&dst).unwrap();
+    let job = Job::default();
+    job.set_paused(false);
+    // A resumed copy whose name was free when chosen.
+    let record = t.path().join("j");
+    journal_with(&record, &[&[&src, &dst.join("f")]]);
+    write(&dst.join("f"), "mine");
+    let mut journal = Journal::open(&record, "9").unwrap();
+    ops::transfer(
+        std::slice::from_ref(&src),
+        &dst,
+        false,
+        Conflict::Overwrite,
+        &job,
+        &mut journal,
+    )
+    .unwrap();
+    assert_eq!(read(&dst.join("f")), "mine");
+    assert_eq!(read(&dst.join("f (1)")).len(), 4_000_000);
+}

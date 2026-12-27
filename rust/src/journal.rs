@@ -3,7 +3,8 @@
 //!
 //! The file is a sequence of NUL-terminated fields: `T key target` (about to
 //! write `target`), `D key` (finished), `M key` (about to remove the source)
-//! and `U key` (it was not removed after all). A record cut short by a crash is
+//! `U key` (it was not removed after all) and `R key` (the latest target held a
+//! file the user agreed to replace). A record cut short by a crash is
 //! ignored.
 
 use std::collections::{HashMap, HashSet};
@@ -23,6 +24,7 @@ pub struct Journal {
     targets: HashMap<Vec<u8>, PathBuf>,
     done: HashSet<Vec<u8>>,
     leaving: HashSet<Vec<u8>>,
+    replacing: HashSet<Vec<u8>>,
     tag: String,
     resumed: bool,
 }
@@ -69,6 +71,7 @@ impl Journal {
             match kind {
                 b"T" => {
                     let Some(target) = field() else { break };
+                    journal.replacing.remove(key);
                     journal
                         .targets
                         .insert(key.to_vec(), PathBuf::from(OsStr::from_bytes(target)));
@@ -79,6 +82,9 @@ impl Journal {
                 }
                 b"M" => {
                     journal.leaving.insert(key.to_vec());
+                }
+                b"R" => {
+                    journal.replacing.insert(key.to_vec());
                 }
                 b"U" => {
                     journal.leaving.remove(key);
@@ -104,6 +110,16 @@ impl Journal {
 
     pub fn is_done(&self, key: &OsStr) -> bool {
         self.done.contains(key.as_bytes())
+    }
+
+    pub fn is_replacing(&self, key: &OsStr) -> bool {
+        self.replacing.contains(key.as_bytes())
+    }
+
+    pub fn replacing(&mut self, key: &OsStr) -> io::Result<()> {
+        self.append(&[b"R", key.as_bytes()])?;
+        self.replacing.insert(key.as_bytes().to_vec());
+        Ok(())
     }
 
     /// The source was, or was about to be, removed by this operation.
@@ -153,6 +169,7 @@ impl Journal {
         self.append(&[b"T", key.as_bytes(), target.as_os_str().as_bytes()])?;
         self.targets
             .insert(key.as_bytes().to_vec(), target.to_path_buf());
+        self.replacing.remove(key.as_bytes());
         Ok(())
     }
 
