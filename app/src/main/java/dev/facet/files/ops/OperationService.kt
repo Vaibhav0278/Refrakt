@@ -54,12 +54,14 @@ class OperationService : Service() {
             ServiceCompat.startForeground(
                 this, PROGRESS_ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
-        } catch (e: IllegalStateException) {
-            // Android's daily allowance for this kind of service is used up.
-            OperationCenter.interruptAll()
-            stopSelf()
+        } catch (e: RuntimeException) {
+            // Includes the Android 15 dataSync allowance and FGS permission/type failures.
+            OperationCenter.serviceStartFailed()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
+
+        OperationCenter.serviceStarted()
         val target = OperationCenter.operations.firstOrNull { it.spec.id == intent?.getStringExtra(EXTRA_ID) }
         if (target != null) {
             when (intent?.action) {
@@ -68,6 +70,8 @@ class OperationService : Service() {
                 ACTION_CANCEL -> OperationCenter.cancel(target)
             }
         }
+        OperationCenter.serviceReady()
+
         updates?.cancel()
         updates = scope.launch {
             // Give a just-queued operation a moment to appear.
@@ -95,6 +99,7 @@ class OperationService : Service() {
     }
 
     override fun onDestroy() {
+        OperationCenter.serviceStopped()
         scope.cancel()
         if (wakeLock.isHeld) wakeLock.release()
         super.onDestroy()
