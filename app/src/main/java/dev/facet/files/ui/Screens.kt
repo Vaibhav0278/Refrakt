@@ -113,9 +113,9 @@ private data class Shortcut(
     val icon: ImageVector,
     val color: Color,
     val detail: String? = null,
+    val remove: (() -> Unit)? = null,
     /** Folders are drawn as folder artwork, tools as round badges. */
     val folder: Boolean = true,
-    val remove: (() -> Unit)? = null,
     val open: () -> Unit,
 )
 
