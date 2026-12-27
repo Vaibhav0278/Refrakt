@@ -2,7 +2,6 @@ package dev.facet.files.ui
 
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
-import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -43,13 +42,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.facet.files.FilesViewModel
 import dev.facet.files.core.Entry
-import java.io.File
+import dev.facet.files.storage.Storage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** PdfRenderer allows one open page at a time and is not thread safe. */
 private class PdfDocument(path: String) {
-    private val descriptor = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
+    private val descriptor = Storage.of(path).openDescriptor(path)
     private val renderer = try {
         synchronized(PdfLock) { PdfRenderer(descriptor) }
     } catch (e: Exception) {

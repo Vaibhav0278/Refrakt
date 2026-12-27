@@ -40,3 +40,18 @@ Set `ANDROID_HOME` or `sdk.dir` in `local.properties`.
     rust/src/{list,ops,archive,job}.rs   engine (plain Rust, tested in rust/tests)
     rust/src/jni_api.rs                  JNI boundary
     app/src/main/java/dev/facet/files/   core/ (bridge), ViewModel, ui/
+
+## Storage providers
+
+The UI reaches files through `StorageProvider` (`app/src/main/java/dev/facet/files/storage`).
+A location is a string that only its provider interprets.
+
+| Storage | Today | Planned |
+| --- | --- | --- |
+| Internal shared storage | `LocalStorage` (all-files access) | unchanged |
+| SD cards | `LocalStorage`, by path | SAF where paths are not enough |
+| USB drives | `LocalStorage`, only if Android mounts a path | SAF |
+| User-picked folders | not supported | SAF with persisted permissions |
+
+A SAF provider also needs: registration in `Storage`, a folder picker, and support in the
+operation queue, whose Rust engine currently works on paths only.

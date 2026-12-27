@@ -1,6 +1,6 @@
 package dev.facet.files.ops
 
-import java.io.File
+import dev.facet.files.storage.Storage
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,11 +28,11 @@ data class OperationSpec(
 
     val detail: String
         get() {
-            val what = sources.singleOrNull()?.let { File(it).name } ?: "${sources.size} items"
+            val what = sources.singleOrNull()?.let { Storage.name(it) } ?: "${sources.size} items"
             return when (type) {
                 OperationType.DELETE -> what
-                OperationType.COMPRESS -> "$what into ${File(dest).name}"
-                else -> "$what to ${File(dest).name}"
+                OperationType.COMPRESS -> "$what into ${Storage.name(dest)}"
+                else -> "$what to ${Storage.name(dest)}"
             }
         }
 

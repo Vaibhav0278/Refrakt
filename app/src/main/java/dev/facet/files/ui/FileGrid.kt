@@ -65,7 +65,7 @@ import dev.facet.files.core.Entry
 import dev.facet.files.core.FileKind
 import dev.facet.files.core.formatSize
 import dev.facet.files.core.kind
-import java.io.File
+import dev.facet.files.storage.Storage
 import java.text.DateFormat
 import java.util.Date
 
@@ -207,4 +207,4 @@ private val standardFolders: Map<String, ImageVector> = mapOf(
 
 /** Only Android's own folders at the top of a storage volume get a badge. */
 private fun folderBadge(entry: Entry, roots: Set<String>): ImageVector? =
-    if (entry.isDir && File(entry.path).parent in roots) standardFolders[entry.name] else null
+    if (entry.isDir && Storage.parent(entry.path) in roots) standardFolders[entry.name] else null

@@ -2,7 +2,6 @@ package dev.facet.files
 
 import android.app.Application
 import android.content.Context
-import android.os.Environment
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -12,21 +11,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.facet.files.core.Conflict
 import dev.facet.files.core.Entry
-import dev.facet.files.core.Native
 import dev.facet.files.core.SortKey
-import dev.facet.files.core.decodeEntries
-import dev.facet.files.core.withJob
 import dev.facet.files.ops.OperationCenter
 import dev.facet.files.ops.OperationType
-import java.io.File
+import dev.facet.files.storage.Capability
+import dev.facet.files.storage.Storage
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** A browser tab. A null [path] shows the home screen. */
 class Tab(val id: Int) {
@@ -44,8 +39,6 @@ class Tab(val id: Int) {
 }
 
 data class Clipboard(val paths: List<String>, val moving: Boolean)
-
-data class Volume(val name: String, val path: String)
 
 enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
 
@@ -106,23 +99,21 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     var overlay by mutableStateOf<Overlay?>(null)
     var editorText by mutableStateOf("")
 
-    val volumes: List<Volume> get() {
-        val context = getApplication<Application>()
-        val primary = Environment.getExternalStorageDirectory().absolutePath
-        val removable = context.getExternalFilesDirs(null).filterNotNull()
-            .map { it.absolutePath.substringBefore("/Android/") }
-            .filter { it != primary }
-        return listOf(Volume("Internal storage", primary)) +
-            removable.map { Volume("SD card / USB (${File(it).name})", it) }
-    }
+    var volumes by mutableStateOf(Storage.roots(app))
+        private set
 
-    fun isRoot(path: String) = volumes.any { it.path == path }
+    fun isRoot(path: String) = volumes.any { it.location == path }
+
+    /** Drives may have been added or removed. */
+    private fun reloadVolumes() {
+        volumes = Storage.roots(getApplication())
+    }
 
     // Navigation
 
     /** Opens the folder containing [path], then scrolls to and highlights it. */
     fun reveal(path: String) {
-        val parent = File(path).parent ?: return
+        val parent = Storage.parent(path) ?: return
         open(parent)
         tab.highlight = path
         tab.scrollPending = true
@@ -142,6 +133,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun goHome() {
+        reloadVolumes()
         tab.loader?.cancel()
         tab.path = null
         tab.highlight = null
@@ -152,7 +144,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun up() {
         val path = tab.path ?: return
-        val parent = File(path).parent
+        val parent = Storage.parent(path)
         if (isRoot(path) || parent == null) goHome() else open(parent)
     }
 
@@ -211,12 +203,10 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         val path = tab.path ?: return
         tab.loader?.cancel()
         tab.loading = true
-        val hidden = showHidden || tab.highlight?.let { File(it).name.startsWith(".") } == true
+        val hidden = showHidden || tab.highlight?.let { Storage.name(it).startsWith(".") } == true
         tab.loader = viewModelScope.launch {
             try {
-                val found = withContext(Dispatchers.IO) {
-                    decodeEntries(Native.list(path, sortKey.ordinal, ascending, hidden))
-                }
+                val found = Storage.of(path).list(path, sortKey, ascending, hidden)
                 tab.entries = found
                 tab.selection = tab.selection.intersect(found.mapTo(HashSet()) { it.path })
                 tab.error = null
@@ -231,7 +221,10 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refresh() = tabs.forEach(::load)
+    fun refresh() {
+        reloadVolumes()
+        tabs.forEach(::load)
+    }
 
     // Preferences
 
@@ -288,65 +281,88 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     // Long operations go to the queue, which outlives this screen.
 
+    /** The queue's engine works on real files; other storage has to say it can join in. */
+    private fun canOperate(locations: List<String>): Boolean {
+        val able = locations.all { Capability.OPERATIONS in Storage.of(it).capabilities(it) }
+        if (!able) message = "This storage does not support that yet"
+        return able
+    }
+
     fun paste(conflict: Conflict) {
         val clip = clipboard ?: return
         val dest = tab.path ?: return
+        if (!canOperate(clip.paths + dest)) return
         val type = if (clip.moving) OperationType.MOVE else OperationType.COPY
         OperationCenter.enqueue(type, clip.paths, dest, conflict.ordinal)
         // Moved items can only be moved once.
         if (clip.moving) clipboard = null
     }
 
-    fun hasConflicts(): Boolean {
-        val dest = tab.path ?: return false
-        return clipboard?.paths.orEmpty().any {
-            val source = File(it)
-            source.parent != dest && File(dest, source.name).exists()
+    /** Calls [found] with whether pasting here would collide with existing names. */
+    fun checkConflicts(found: (Boolean) -> Unit) {
+        val dest = tab.path ?: return
+        val paths = clipboard?.paths.orEmpty()
+        viewModelScope.launch {
+            val storage = Storage.of(dest)
+            found(
+                paths.any {
+                    Storage.parent(it) != dest && storage.exists(storage.child(dest, Storage.name(it)))
+                },
+            )
         }
     }
 
     fun delete(paths: List<String>) {
+        if (!canOperate(paths)) return
         tab.selection = emptySet()
         OperationCenter.enqueue(OperationType.DELETE, paths)
     }
 
     fun compress(paths: List<String>, name: String) {
         val dest = tab.path ?: return
+        if (!canOperate(paths + dest)) return
         tab.selection = emptySet()
-        OperationCenter.enqueue(OperationType.COMPRESS, paths, File(dest, name).path)
+        OperationCenter.enqueue(OperationType.COMPRESS, paths, Storage.of(dest).child(dest, name))
     }
 
     fun extract(path: String) {
-        val parent = File(path).parent ?: return
+        val parent = Storage.parent(path) ?: return
+        if (!canOperate(listOf(path, parent))) return
         overlay = null
         OperationCenter.enqueue(OperationType.EXTRACT, listOf(path), parent)
     }
 
-    fun create(name: String, isDir: Boolean) = quick {
-        Native.create(tab.path ?: return@quick, name, isDir)
+    fun create(name: String, isDir: Boolean) {
+        val folder = tab.path ?: return
+        quick { Storage.of(folder).create(folder, name, isDir) }
     }
 
-    fun rename(path: String, name: String) = quick { Native.rename(path, name) }
+    fun rename(path: String, name: String) = quick { Storage.of(path).rename(path, name) }
 
     /** [changes] pairs each path with its new name. All are renamed, or none. */
-    fun renameMany(changes: List<Pair<String, String>>) = quick {
-        Native.renameMany(
-            changes.map { it.first }.toTypedArray(),
-            changes.map { it.second }.toTypedArray(),
-        )
-        message = "Renamed ${changes.size} items"
+    fun renameMany(changes: List<Pair<String, String>>) {
+        val first = changes.firstOrNull()?.first ?: return
+        quick {
+            Storage.of(first).renameMany(changes)
+            message = "Renamed ${changes.size} items"
+        }
     }
 
-    private fun quick(action: () -> Unit) {
-        try {
-            action()
-            tab.selection = emptySet()
-            outcome = true
-        } catch (e: Exception) {
-            message = e.message
-            outcome = false
+    private fun quick(action: suspend () -> Unit) {
+        val target = tab
+        viewModelScope.launch {
+            try {
+                action()
+                target.selection = emptySet()
+                outcome = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = e.message
+                outcome = false
+            }
+            refresh()
         }
-        refresh()
     }
 
     // Text editor
@@ -354,16 +370,13 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     fun openText(entry: Entry) {
         viewModelScope.launch {
             try {
-                val text = withContext(Dispatchers.IO) {
-                    val file = File(entry.path)
-                    require(file.length() <= MAX_TEXT_BYTES) { "Too large for the built-in editor" }
-                    // Strict decoding: saving lossy text would corrupt the file.
-                    Charsets.UTF_8.newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(file.readBytes()))
-                        .toString()
-                }
+                val bytes = Storage.of(entry.path).read(entry.path, MAX_TEXT_BYTES)
+                // Strict decoding: saving lossy text would corrupt the file.
+                val text = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString()
                 editorText = text
                 overlay = Overlay.Text(entry, text)
             } catch (e: CancellationException) {
@@ -381,16 +394,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         val text = editorText
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    val target = File(editor.entry.path)
-                    val staging = File.createTempFile(".facet-", ".tmp", target.parentFile)
-                    try {
-                        staging.writeText(text)
-                        check(staging.renameTo(target)) { "Could not replace the file" }
-                    } finally {
-                        staging.delete()
-                    }
-                }
+                Storage.of(editor.entry.path).write(editor.entry.path, text.toByteArray())
                 if (overlay == editor) overlay = editor.copy(original = text)
                 message = "Saved"
                 outcome = true

@@ -80,17 +80,19 @@ import androidx.compose.ui.unit.dp
 import dev.facet.files.FilesViewModel
 import dev.facet.files.Overlay
 import dev.facet.files.core.Entry
-import dev.facet.files.core.Native
-import dev.facet.files.core.decodeEntries
 import dev.facet.files.core.formatSize
-import dev.facet.files.core.withJob
-import java.io.File
+import dev.facet.files.storage.Storage
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val SEARCH_LIMIT = 500
+
+private val STANDARD_FOLDERS = listOf(
+    Environment.DIRECTORY_DOWNLOADS, Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES,
+    Environment.DIRECTORY_DOCUMENTS, Environment.DIRECTORY_MUSIC, Environment.DIRECTORY_MOVIES,
+)
 
 @Composable
 fun PermissionScreen(onGrant: () -> Unit) {
@@ -118,11 +120,16 @@ private data class Shortcut(
 
 @Composable
 fun HomeScreen(model: FilesViewModel) {
-    val primary = model.volumes.first().path
+    val primary = model.volumes.first().location
     val haptics = rememberHaptics()
+    val storage = Storage.of(primary)
+    // Only the standard folders that exist on this phone are shown.
+    val present by produceState(emptySet<String>(), primary) {
+        value = STANDARD_FOLDERS.filter { storage.isFolder(storage.child(primary, it)) }.toSet()
+    }
     fun folder(directory: String, label: String, icon: ImageVector, color: Color): Shortcut? {
-        val file = File(primary, directory)
-        return if (file.isDirectory) Shortcut(label, icon, color) { model.open(file.path) } else null
+        if (directory !in present) return null
+        return Shortcut(label, icon, color) { model.open(storage.child(primary, directory)) }
     }
     val folders = listOfNotNull(
         folder(Environment.DIRECTORY_DOWNLOADS, "Downloads", Icons.Rounded.Download, Accent.blue),
@@ -137,7 +144,7 @@ fun HomeScreen(model: FilesViewModel) {
         Shortcut("Search", Icons.Rounded.Search, Accent.blue) { model.overlay = Overlay.Search(primary) },
     )
     val bookmarks = model.bookmarks.map { path ->
-        Shortcut(File(path).name, Icons.Rounded.Bookmark, Accent.amber, path, { model.toggleBookmark(path) }) {
+        Shortcut(Storage.name(path), Icons.Rounded.Bookmark, Accent.amber, path, { model.toggleBookmark(path) }) {
             model.open(path)
         }
     }
@@ -158,10 +165,10 @@ fun HomeScreen(model: FilesViewModel) {
 
         header("Storage")
         items(model.volumes, span = { GridItemSpan(maxLineSpan) }) { volume ->
-            val icon = if (volume.path == primary) Icons.Rounded.PhoneAndroid else Icons.Rounded.SdStorage
-            StorageCard(volume.name, volume.path, icon) {
+            val icon = if (volume.removable) Icons.Rounded.SdStorage else Icons.Rounded.PhoneAndroid
+            StorageCard(volume.name, volume.location, icon) {
                 haptics.tap()
-                model.open(volume.path)
+                model.open(volume.location)
             }
         }
         header("Folders")
@@ -177,9 +184,9 @@ fun HomeScreen(model: FilesViewModel) {
 
 @Composable
 private fun StorageCard(name: String, path: String, icon: ImageVector, onClick: () -> Unit) {
-    val file = File(path)
-    val total = file.totalSpace
-    val free = file.usableSpace
+    val space = Storage.of(path).space(path)
+    val total = space?.total ?: 0
+    val free = space?.free ?: 0
     val fraction = if (total > 0) (total - free).toFloat() / total else 0f
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -282,8 +289,8 @@ fun Page(
 
 private data class Results(val entries: List<Entry> = emptyList(), val busy: Boolean = false, val error: String? = null)
 
-private suspend fun results(load: suspend () -> ByteArray): Results = try {
-    Results(decodeEntries(load()))
+private suspend fun results(load: suspend () -> List<Entry>): Results = try {
+    Results(load())
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
@@ -300,8 +307,8 @@ private fun ResultList(model: FilesViewModel, results: Results, empty: String) {
         if (note != null) Text(note, Modifier.padding(24.dp))
         FileGrid(
             entries = results.entries,
-            roots = model.volumes.mapTo(HashSet()) { it.path },
-            subtitle = { "${if (it.isDir) "Folder" else formatSize(it.size)} · ${File(it.path).parent}" },
+            roots = model.volumes.mapTo(HashSet()) { it.location },
+            subtitle = { "${if (it.isDir) "Folder" else formatSize(it.size)} · ${Storage.parent(it.path).orEmpty()}" },
             onClick = {
                 haptics.tap()
                 openEntry(model, context, it)
@@ -326,9 +333,9 @@ fun SearchScreen(model: FilesViewModel, root: String) {
         }
         value = Results(busy = true)
         delay(300)
-        value = results { withJob { Native.search(root, query, model.showHidden, SEARCH_LIMIT, it) } }
+        value = results { Storage.of(root).search(root, query, model.showHidden, SEARCH_LIMIT) }
     }
-    Page("Search ${File(root).name}", onBack = { model.overlay = null }) {
+    Page("Search ${Storage.name(root)}", onBack = { model.overlay = null }) {
         Column {
             TextField(
                 query,
@@ -346,7 +353,7 @@ fun SearchScreen(model: FilesViewModel, root: String) {
 @Composable
 fun LargestScreen(model: FilesViewModel, root: String) {
     val found by produceState(Results(busy = true), root) {
-        value = results { withJob { Native.largestFiles(root, 100, it) } }
+        value = results { Storage.of(root).largestFiles(root, 100) }
     }
     Page("Largest files", onBack = { model.overlay = null }) { ResultList(model, found, "No files found") }
 }
@@ -354,7 +361,7 @@ fun LargestScreen(model: FilesViewModel, root: String) {
 @Composable
 fun ArchiveScreen(model: FilesViewModel, archive: Entry) {
     val found by produceState(Results(busy = true), archive.path) {
-        value = results { withContext(Dispatchers.IO) { Native.zipEntries(archive.path) } }
+        value = results { Storage.of(archive.path).archiveEntries(archive.path) }
     }
     Page(
         archive.name,
@@ -382,7 +389,7 @@ fun ImageScreen(model: FilesViewModel, entry: Entry) {
     var offset by remember(entry.path) { mutableStateOf(Offset.Zero) }
     val context = LocalContext.current
     val bitmap by produceState<Result<Bitmap?>?>(null, entry.path) {
-        value = withContext(Dispatchers.IO) { runCatching { decodeSampled(entry.path, 4096) } }
+        value = withContext(Dispatchers.IO) { runCatching { decodeSampled(context, entry.path, 4096) } }
     }
     Page(
         entry.name,

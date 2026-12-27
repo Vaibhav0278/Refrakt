@@ -1,0 +1,89 @@
+package dev.facet.files.storage
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import dev.facet.files.core.Entry
+import dev.facet.files.core.SortKey
+import java.io.File
+import java.io.InputStream
+
+/*
+ * A location is an opaque string that only its provider may take apart. For
+ * local storage it is an absolute path; a Storage Access Framework provider
+ * would use content:// URIs. [Entry.path] holds a location.
+ */
+
+/** A top-level place to browse, shown on the home screen. */
+data class StorageRoot(val name: String, val location: String, val removable: Boolean)
+
+data class Space(val total: Long, val free: Long)
+
+enum class Capability {
+    /** Create, rename and edit. */
+    WRITE,
+    /** Copy, move, delete, compress and extract through the operation queue. */
+    OPERATIONS,
+}
+
+/**
+ * One way of reaching files. Suspending functions may be called from the main
+ * thread. The rest must be cheap, except the two "open" functions, which block.
+ * A provider that cannot work out [name] or [parent] from a location alone has
+ * to remember them from its listings.
+ */
+interface StorageProvider {
+    fun handles(location: String): Boolean
+    fun roots(context: Context): List<StorageRoot>
+    fun capabilities(location: String): Set<Capability>
+
+    fun name(location: String): String
+    /** The containing folder, or null if there is none. */
+    fun parent(location: String): String?
+    /** Where [name] would be inside [folder]. It need not exist. */
+    fun child(folder: String, name: String): String
+    fun space(location: String): Space?
+    /** True where Android hides most of the contents from other apps. */
+    fun isRestricted(context: Context, location: String): Boolean
+
+    suspend fun list(folder: String, sort: SortKey, ascending: Boolean, hidden: Boolean): List<Entry>
+    suspend fun exists(location: String): Boolean
+    suspend fun isFolder(location: String): Boolean
+    suspend fun search(root: String, query: String, hidden: Boolean, limit: Int): List<Entry>
+    suspend fun largestFiles(root: String, limit: Int): List<Entry>
+    /** [bytes, files, folders] */
+    suspend fun stats(location: String): LongArray
+    suspend fun sha256(location: String): String
+    suspend fun archiveEntries(location: String): List<Entry>
+
+    suspend fun create(folder: String, name: String, isDir: Boolean)
+    suspend fun rename(location: String, newName: String)
+    /** Each pair is a location and its new name. All are renamed, or none. */
+    suspend fun renameMany(changes: List<Pair<String, String>>)
+    /** Reads a whole file, failing if it is longer than [limit] bytes. */
+    suspend fun read(location: String, limit: Int): ByteArray
+    /** Replaces the contents; the old file survives a failure. */
+    suspend fun write(location: String, bytes: ByteArray)
+
+    fun openInput(location: String): InputStream
+    /** Read-only, and seekable, as the PDF renderer requires. */
+    fun openDescriptor(location: String): ParcelFileDescriptor
+    /** A URI that another app can be granted access to. */
+    fun contentUri(context: Context, location: String): Uri
+    /** A real file, for Android APIs that accept nothing else. Null if there is none. */
+    fun localFile(location: String): File?
+}
+
+/** Finds the provider for a location. A new kind of storage is added here. */
+object Storage {
+    private val providers: List<StorageProvider> = listOf(LocalStorage)
+
+    fun of(location: String): StorageProvider =
+        providers.firstOrNull { it.handles(location) }
+            ?: throw IllegalArgumentException("Unsupported location: $location")
+
+    fun roots(context: Context): List<StorageRoot> = providers.flatMap { it.roots(context) }
+
+    fun name(location: String): String = of(location).name(location)
+    fun parent(location: String): String? = of(location).parent(location)
+}

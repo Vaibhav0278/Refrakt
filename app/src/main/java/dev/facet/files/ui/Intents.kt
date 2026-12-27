@@ -7,12 +7,11 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
-import androidx.core.content.FileProvider
 import dev.facet.files.core.Entry
-import java.io.File
+import dev.facet.files.storage.Storage
 
 private fun uri(context: Context, entry: Entry): Uri =
-    FileProvider.getUriForFile(context, "${context.packageName}.files", File(entry.path))
+    Storage.of(entry.path).contentUri(context, entry.path)
 
 private fun mime(entry: Entry): String =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(entry.extension)
