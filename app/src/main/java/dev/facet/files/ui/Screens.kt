@@ -6,28 +6,46 @@ import android.graphics.Bitmap
 import android.os.Environment
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DataUsage
-import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,8 +68,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -87,64 +107,145 @@ fun PermissionScreen(onGrant: () -> Unit) {
     }
 }
 
+private data class Shortcut(
+    val label: String,
+    val icon: ImageVector,
+    val color: Color,
+    val detail: String? = null,
+    val remove: (() -> Unit)? = null,
+    val open: () -> Unit,
+)
+
 @Composable
 fun HomeScreen(model: FilesViewModel) {
     val primary = model.volumes.first().path
-    val folders = remember {
-        listOf(
-            Environment.DIRECTORY_DOWNLOADS,
-            Environment.DIRECTORY_DCIM,
-            Environment.DIRECTORY_PICTURES,
-            Environment.DIRECTORY_DOCUMENTS,
-            Environment.DIRECTORY_MUSIC,
-            Environment.DIRECTORY_MOVIES,
-        ).map { File(primary, it) }.filter { it.isDirectory }
+    val haptics = rememberHaptics()
+    fun folder(directory: String, label: String, icon: ImageVector, color: Color): Shortcut? {
+        val file = File(primary, directory)
+        return if (file.isDirectory) Shortcut(label, icon, color) { model.open(file.path) } else null
     }
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { Header("Storage") }
-        items(model.volumes) { volume ->
-            val file = File(volume.path)
-            val total = file.totalSpace
-            val used = total - file.usableSpace
-            ListItem(
-                modifier = Modifier.clickable { model.open(volume.path) },
-                leadingContent = {
-                    Icon(if (volume.path == primary) Icons.Rounded.PhoneAndroid else Icons.Rounded.SdStorage, null)
-                },
-                headlineContent = { Text(volume.name) },
-                supportingContent = {
-                    Column {
-                        Text("${formatSize(used)} of ${formatSize(total)} used")
-                        val fraction = if (total > 0) used.toFloat() / total else 0f
-                        LinearProgressIndicator(progress = { fraction }, Modifier.fillMaxWidth().padding(top = 6.dp))
+    val folders = listOfNotNull(
+        folder(Environment.DIRECTORY_DOWNLOADS, "Downloads", Icons.Rounded.Download, Accent.blue),
+        folder(Environment.DIRECTORY_DCIM, "Camera", Icons.Rounded.PhotoCamera, Accent.teal),
+        folder(Environment.DIRECTORY_PICTURES, "Pictures", Icons.Rounded.Image, Accent.green),
+        folder(Environment.DIRECTORY_DOCUMENTS, "Documents", Icons.Rounded.Description, Accent.amber),
+        folder(Environment.DIRECTORY_MUSIC, "Music", Icons.Rounded.MusicNote, Accent.purple),
+        folder(Environment.DIRECTORY_MOVIES, "Movies", Icons.Rounded.Movie, Accent.red),
+    )
+    val tools = listOf(
+        Shortcut("Largest files", Icons.Rounded.DataUsage, Accent.pink) { model.overlay = Overlay.Largest(primary) },
+        Shortcut("Search", Icons.Rounded.Search, Accent.blue) { model.overlay = Overlay.Search(primary) },
+    )
+    val bookmarks = model.bookmarks.map { path ->
+        Shortcut(File(path).name, Icons.Rounded.Bookmark, Accent.amber, path, { model.toggleBookmark(path) }) {
+            model.open(path)
+        }
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(104.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        fun header(text: String) = item(span = { GridItemSpan(maxLineSpan) }) { Header(text) }
+        fun shortcuts(list: List<Shortcut>) {
+            items(list, span = { GridItemSpan(if (model.homeGrid) 1 else maxLineSpan) }) { shortcut ->
+                ShortcutItem(shortcut, model.homeGrid, haptics)
+            }
+        }
+
+        header("Storage")
+        items(model.volumes, span = { GridItemSpan(maxLineSpan) }) { volume ->
+            val icon = if (volume.path == primary) Icons.Rounded.PhoneAndroid else Icons.Rounded.SdStorage
+            StorageCard(volume.name, volume.path, icon) {
+                haptics.tap()
+                model.open(volume.path)
+            }
+        }
+        header("Folders")
+        shortcuts(folders)
+        header("Tools")
+        shortcuts(tools)
+        if (bookmarks.isNotEmpty()) {
+            header("Bookmarks")
+            shortcuts(bookmarks)
+        }
+    }
+}
+
+@Composable
+private fun StorageCard(name: String, path: String, icon: ImageVector, onClick: () -> Unit) {
+    val file = File(path)
+    val total = file.totalSpace
+    val free = file.usableSpace
+    val fraction = if (total > 0) (total - free).toFloat() / total else 0f
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.size(64.dp),
+                    color = if (fraction > 0.9f) Accent.red else MaterialTheme.colorScheme.primary,
+                    strokeWidth = 6.dp,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Icon(icon, null, Modifier.size(28.dp))
+            }
+            Column(Modifier.padding(start = 16.dp)) {
+                Text(name, style = MaterialTheme.typography.titleMedium)
+                Text("${formatSize(free)} free of ${formatSize(total)}", style = MaterialTheme.typography.bodyMedium)
+                Text("${(fraction * 100).toInt()}% used", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutItem(shortcut: Shortcut, grid: Boolean, haptics: Haptics) {
+    val open = {
+        haptics.tap()
+        shortcut.open()
+    }
+    val badge: @Composable () -> Unit = {
+        Box(
+            Modifier.size(48.dp).background(shortcut.color.copy(alpha = 0.18f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { Icon(shortcut.icon, null, Modifier.size(26.dp), shortcut.color) }
+    }
+    val remove: @Composable () -> Unit = {
+        shortcut.remove?.let { action -> ActionIcon(Icons.Rounded.Close, "Remove bookmark", action) }
+    }
+    Card(onClick = open, modifier = Modifier.fillMaxWidth()) {
+        if (grid) {
+            Box(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    badge()
+                    Text(
+                        shortcut.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(Modifier.align(Alignment.TopEnd)) { remove() }
+            }
+        } else {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                badge()
+                Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                    Text(shortcut.label, style = MaterialTheme.typography.titleMedium)
+                    shortcut.detail?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                },
-            )
-        }
-        item {
-            ListItem(
-                modifier = Modifier.clickable { model.overlay = Overlay.Largest(primary) },
-                leadingContent = { Icon(Icons.Rounded.DataUsage, null) },
-                headlineContent = { Text("Find largest files") },
-            )
-        }
-        item { Header("Folders") }
-        items(folders) { folder ->
-            ListItem(
-                modifier = Modifier.clickable { model.open(folder.path) },
-                leadingContent = { Icon(Icons.Rounded.Folder, null) },
-                headlineContent = { Text(folder.name) },
-            )
-        }
-        if (model.bookmarks.isNotEmpty()) item { Header("Bookmarks") }
-        items(model.bookmarks) { path ->
-            ListItem(
-                modifier = Modifier.clickable { model.open(path) },
-                leadingContent = { Icon(Icons.Rounded.Bookmark, null) },
-                headlineContent = { Text(File(path).name) },
-                supportingContent = { Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingContent = { TextButton(onClick = { model.toggleBookmark(path) }) { Text("Remove") } },
-            )
+                }
+                remove()
+            }
         }
     }
 }
@@ -153,7 +254,7 @@ fun HomeScreen(model: FilesViewModel) {
 private fun Header(text: String) {
     Text(
         text,
-        Modifier.padding(start = 16.dp, top = 20.dp, bottom = 4.dp),
+        Modifier.padding(start = 4.dp, top = 8.dp),
         MaterialTheme.colorScheme.primary,
         style = MaterialTheme.typography.titleSmall,
     )
@@ -192,6 +293,7 @@ private suspend fun results(load: suspend () -> ByteArray): Results = try {
 @Composable
 private fun ResultList(model: FilesViewModel, results: Results, empty: String) {
     val context = LocalContext.current
+    val haptics = rememberHaptics()
     Column(Modifier.fillMaxSize()) {
         if (results.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         val note = results.error ?: empty.takeIf { !results.busy && results.entries.isEmpty() }
@@ -199,9 +301,13 @@ private fun ResultList(model: FilesViewModel, results: Results, empty: String) {
         FileGrid(
             entries = results.entries,
             subtitle = { "${if (it.isDir) "Folder" else formatSize(it.size)} · ${File(it.path).parent}" },
-            onClick = { openEntry(model, context, it) },
+            onClick = {
+                haptics.tap()
+                openEntry(model, context, it)
+            },
             // Long press reveals the item in its folder.
             onLongClick = { entry ->
+                haptics.select()
                 File(entry.path).parent?.let {
                     model.overlay = null
                     model.open(it)

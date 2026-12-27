@@ -162,7 +162,16 @@ private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean) {
                 },
                 null,
                 Modifier.fillMaxSize(0.85f),
-                if (entry.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                when (entry.kind) {
+                    FileKind.FOLDER -> MaterialTheme.colorScheme.primary
+                    FileKind.IMAGE -> Accent.green
+                    FileKind.VIDEO -> Accent.red
+                    FileKind.AUDIO -> Accent.purple
+                    FileKind.TEXT -> Accent.blue
+                    FileKind.ARCHIVE -> Accent.amber
+                    FileKind.APK -> Accent.teal
+                    FileKind.OTHER -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
         }
     }

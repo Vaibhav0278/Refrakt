@@ -70,6 +70,8 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var grid by mutableStateOf(prefs.getBoolean("grid", false))
         private set
+    var homeGrid by mutableStateOf(prefs.getBoolean("homeGrid", true))
+        private set
     var bookmarks by mutableStateOf(prefs.getStringSet("bookmarks", emptySet())!!.sorted())
         private set
 
@@ -77,6 +79,8 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     var operation by mutableStateOf<Operation?>(null)
         private set
     var message by mutableStateOf<String?>(null)
+    /** Set when an action finishes (true = success) so the UI can vibrate. */
+    var outcome by mutableStateOf<Boolean?>(null)
     var overlay by mutableStateOf<Overlay?>(null)
     var editorText by mutableStateOf("")
 
@@ -174,6 +178,11 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("grid", grid).apply()
     }
 
+    fun toggleHomeGrid() {
+        homeGrid = !homeGrid
+        prefs.edit().putBoolean("homeGrid", homeGrid).apply()
+    }
+
     fun toggleBookmark(path: String) {
         val next = if (path in bookmarks) bookmarks - path else bookmarks + path
         bookmarks = next.sorted()
@@ -208,10 +217,12 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 onSuccess()
                 message = result
+                outcome = true
             } catch (e: CancellationException) {
                 message = "Cancelled. Items already processed were kept."
             } catch (e: Exception) {
                 message = e.message ?: "Operation failed"
+                outcome = false
             } finally {
                 poller?.cancel()
                 operation = null
@@ -277,8 +288,10 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         try {
             action()
             tab.selection = emptySet()
+            outcome = true
         } catch (e: Exception) {
             message = e.message
+            outcome = false
         }
         refresh()
     }
@@ -327,11 +340,13 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (overlay == editor) overlay = editor.copy(original = text)
                 message = "Saved"
+                outcome = true
                 refresh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 message = "Save failed: ${e.message}"
+                outcome = false
             }
         }
     }

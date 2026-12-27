@@ -20,6 +20,15 @@ jobs:
       - name: Test Rust engine
         run: cargo test --locked
         working-directory: rust
+      - uses: actions/cache@v4
+        with:
+          path: app/debug.keystore
+          key: debug-keystore-v1
+      - name: Create signing key if none is cached
+        run: |
+          test -f app/debug.keystore || keytool -genkeypair -keystore app/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - name: Build debug APK
         run: ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4

@@ -83,6 +83,14 @@ fun FacetApp(model: FilesViewModel) {
         }
     }
 
+    val haptics = rememberHaptics()
+    LaunchedEffect(model.outcome) {
+        model.outcome?.let {
+            if (it) haptics.success() else haptics.error()
+            model.outcome = null
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         when (val overlay = model.overlay) {
             null -> Browser(model)
@@ -105,6 +113,7 @@ private fun Browser(model: FilesViewModel) {
     var dialog by remember { mutableStateOf<BrowserDialog?>(null) }
     val activity = LocalContext.current as? Activity
     val context = LocalContext.current
+    val haptics = rememberHaptics()
 
     BackHandler {
         when {
@@ -139,6 +148,16 @@ private fun Browser(model: FilesViewModel) {
                             if (path != null) ActionIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Up", model::up)
                         },
                         actions = {
+                            if (path == null) {
+                                ActionIcon(Icons.Rounded.Search, "Search") {
+                                    model.overlay = Overlay.Search(model.volumes.first().path)
+                                }
+                                ActionIcon(
+                                    if (model.homeGrid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                                    "Change view",
+                                    model::toggleHomeGrid,
+                                )
+                            }
                             if (path != null) {
                                 ActionIcon(Icons.Rounded.Search, "Search") { model.overlay = Overlay.Search(path) }
                                 ActionIcon(
@@ -170,7 +189,10 @@ private fun Browser(model: FilesViewModel) {
                         model.tabs.forEachIndexed { index, item ->
                             Tab(
                                 selected = index == model.current,
-                                onClick = { model.current = index },
+                                onClick = {
+                                    haptics.tap()
+                                    model.current = index
+                                },
                                 text = { Text(title(model, item.path), maxLines = 1) },
                             )
                         }
@@ -189,7 +211,10 @@ private fun Browser(model: FilesViewModel) {
         },
         floatingActionButton = {
             if (path != null && !selecting) {
-                FloatingActionButton(onClick = { dialog = BrowserDialog.Create }) {
+                FloatingActionButton(onClick = {
+                    haptics.tap()
+                    dialog = BrowserDialog.Create
+                }) {
                     Icon(Icons.Rounded.Add, "New file or folder")
                 }
             }
@@ -205,9 +230,13 @@ private fun Browser(model: FilesViewModel) {
                     grid = model.grid,
                     state = tab.scroll,
                     onClick = { entry ->
+                        haptics.tap()
                         if (selecting) toggle(model, entry) else openEntry(model, context, entry)
                     },
-                    onLongClick = { toggle(model, it) },
+                    onLongClick = {
+                        haptics.select()
+                        toggle(model, it)
+                    },
                 )
                 val empty = tab.error ?: "This folder is empty".takeIf { tab.entries.isEmpty() && !tab.loading }
                 if (empty != null) {
@@ -246,6 +275,7 @@ fun openEntry(model: FilesViewModel, context: android.content.Context, entry: En
 @Composable
 private fun Breadcrumbs(model: FilesViewModel, path: String) {
     val root = model.volumes.map { it.path }.firstOrNull { path == it || path.startsWith("$it/") }
+    val haptics = rememberHaptics()
     val crumbs = generateSequence(File(path)) { if (it.path == root) null else it.parentFile }.toList().reversed()
     val scroll = rememberScrollState()
     LaunchedEffect(path, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
@@ -258,7 +288,10 @@ private fun Breadcrumbs(model: FilesViewModel, path: String) {
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
             Text(
                 title(model, folder.path),
-                Modifier.clickable { model.open(folder.path) }.padding(horizontal = 6.dp, vertical = 12.dp),
+                Modifier.clickable {
+                    haptics.tap()
+                    model.open(folder.path)
+                }.padding(horizontal = 6.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.labelLarge,
             )
         }
@@ -305,13 +338,20 @@ private fun SelectionBar(model: FilesViewModel, show: (BrowserDialog) -> Unit) {
 
 @Composable
 private fun PasteBar(model: FilesViewModel, clip: Clipboard, askConflict: () -> Unit) {
+    val haptics = rememberHaptics()
     BottomAppBar {
         Text(
             "${clip.paths.size} to ${if (clip.moving) "move" else "copy"}",
             Modifier.weight(1f).padding(start = 8.dp),
         )
-        TextButton(onClick = { model.clipboard = null }) { Text("Cancel") }
-        TextButton(onClick = { if (model.hasConflicts()) askConflict() else model.paste(Conflict.KEEP_BOTH) }) {
+        TextButton(onClick = {
+            haptics.tap()
+            model.clipboard = null
+        }) { Text("Cancel") }
+        TextButton(onClick = {
+            haptics.tap()
+            if (model.hasConflicts()) askConflict() else model.paste(Conflict.KEEP_BOTH)
+        }) {
             Icon(Icons.Rounded.ContentPaste, null)
             Text(" Paste here")
         }
@@ -321,6 +361,7 @@ private fun PasteBar(model: FilesViewModel, clip: Clipboard, askConflict: () -> 
 @Composable
 private fun SortMenu(model: FilesViewModel) {
     var open by remember { mutableStateOf(false) }
+    val haptics = rememberHaptics()
     Box {
         ActionIcon(Icons.AutoMirrored.Rounded.Sort, "Sort") { open = true }
         DropdownMenu(open, onDismissRequest = { open = false }) {
@@ -329,6 +370,7 @@ private fun SortMenu(model: FilesViewModel) {
                 DropdownMenuItem(
                     text = { Text(key.label + arrow) },
                     onClick = {
+                        haptics.tap()
                         model.setSort(key, if (key == model.sortKey) !model.ascending else true)
                         open = false
                     },
@@ -341,6 +383,7 @@ private fun SortMenu(model: FilesViewModel) {
 @Composable
 private fun OverflowMenu(items: List<Pair<String, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }
+    val haptics = rememberHaptics()
     Box {
         ActionIcon(Icons.Rounded.MoreVert, "More") { open = true }
         DropdownMenu(open, onDismissRequest = { open = false }) {
@@ -348,6 +391,7 @@ private fun OverflowMenu(items: List<Pair<String, () -> Unit>>) {
                 DropdownMenuItem(
                     text = { Text(label) },
                     onClick = {
+                        haptics.tap()
                         open = false
                         action()
                     },
@@ -359,6 +403,10 @@ private fun OverflowMenu(items: List<Pair<String, () -> Unit>>) {
 
 @Composable
 fun ActionIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
-    IconButton(onClick = onClick) { Icon(icon, description) }
+    val haptics = rememberHaptics()
+    IconButton(onClick = {
+        haptics.tap()
+        onClick()
+    }) { Icon(icon, description) }
 }
 

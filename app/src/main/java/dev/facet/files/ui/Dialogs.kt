@@ -39,6 +39,7 @@ sealed interface BrowserDialog {
 
 @Composable
 fun BrowserDialogs(model: FilesViewModel, dialog: BrowserDialog, close: () -> Unit) {
+    val haptics = rememberHaptics()
     when (dialog) {
         BrowserDialog.Create -> {
             var name by remember { mutableStateOf("") }
@@ -78,6 +79,7 @@ fun BrowserDialogs(model: FilesViewModel, dialog: BrowserDialog, close: () -> Un
             },
             confirmButton = {
                 TextButton(onClick = {
+                    haptics.select()
                     model.delete(dialog.paths)
                     close()
                 }) { Text("Delete") }
@@ -87,6 +89,7 @@ fun BrowserDialogs(model: FilesViewModel, dialog: BrowserDialog, close: () -> Un
 
         BrowserDialog.PasteConflict -> {
             fun paste(conflict: Conflict) {
+                haptics.tap()
                 model.paste(conflict)
                 close()
             }

@@ -21,6 +21,11 @@ android {
         versionName = "0.1.0"
         ndk { abiFilters += abis }
     }
+    // CI keeps this key in its cache so that each new APK can update the last one.
+    val sharedKey = file("debug.keystore")
+    if (sharedKey.exists()) {
+        signingConfigs.getByName("debug") { storeFile = sharedKey }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true

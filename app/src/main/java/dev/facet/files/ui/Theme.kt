@@ -11,6 +11,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
+/** Category colours, chosen to read on both light and dark backgrounds. */
+object Accent {
+    val blue = Color(0xFF3B82F6)
+    val green = Color(0xFF22A06B)
+    val red = Color(0xFFE5534B)
+    val purple = Color(0xFF9B6DDF)
+    val amber = Color(0xFFD99100)
+    val teal = Color(0xFF12A5A5)
+    val pink = Color(0xFFD9558F)
+}
+
 @Composable
 fun FacetTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
