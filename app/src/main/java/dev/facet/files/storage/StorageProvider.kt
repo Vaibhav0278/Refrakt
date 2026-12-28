@@ -74,13 +74,17 @@ interface StorageProvider {
 
     /** Whether [location] can go to the trash; if not, deleting it is permanent. */
     fun canTrash(context: Context, location: String): Boolean
-    /** Fails, leaving the item where it is, if it cannot be moved safely. */
-    suspend fun moveToTrash(context: Context, location: String)
+    /**
+     * Fails, leaving the item where it is, if it cannot be moved safely. It may
+     * be cleaned up after [keepMillis]; 0 keeps it until deleted by hand.
+     */
+    suspend fun moveToTrash(context: Context, location: String, keepMillis: Long)
     suspend fun trashed(context: Context): List<TrashedItem>
     /** Returns where the item went. Nothing is overwritten. */
     suspend fun restore(item: TrashedItem): String
     suspend fun deleteForever(item: TrashedItem)
-    suspend fun cleanTrash(context: Context, deletedBefore: Long)
+    /** Removes what has outlived the time it was given. */
+    suspend fun cleanTrash(context: Context)
 
     suspend fun largestFiles(root: String, limit: Int): List<Entry>
     /** [bytes, files, folders] */
@@ -117,8 +121,7 @@ object Storage {
     fun roots(context: Context): List<StorageRoot> = providers.flatMap { it.roots(context) }
     suspend fun trashed(context: Context): List<TrashedItem> =
         providers.flatMap { it.trashed(context) }.sortedByDescending { it.deleted }
-    suspend fun cleanTrash(context: Context, deletedBefore: Long) =
-        providers.forEach { it.cleanTrash(context, deletedBefore) }
+    suspend fun cleanTrash(context: Context) = providers.forEach { it.cleanTrash(context) }
     fun label(location: String): String = name(location).shown()
 
     fun name(location: String): String = of(location).name(location)

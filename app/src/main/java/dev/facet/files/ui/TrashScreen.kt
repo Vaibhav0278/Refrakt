@@ -48,7 +48,7 @@ fun TrashScreen(model: FilesViewModel) {
         },
     ) {
         Column(Modifier.fillMaxSize()) {
-            Text("Delete automatically after", Modifier.padding(start = 16.dp, top = 8.dp))
+            Text("Delete new items automatically after", Modifier.padding(start = 16.dp, top = 8.dp))
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(7, 30, 90, 0).forEach { days ->
                     FilterChip(
@@ -62,8 +62,8 @@ fun TrashScreen(model: FilesViewModel) {
                 }
             }
             Text(
-                "Old items are removed when Refrakt next starts. Trash stays on the same drive " +
-                    "and takes up space until emptied.",
+                "Applies to what you delete from now on. Expired items are removed when Refrakt " +
+                    "starts. Trash stays on the same drive and takes up space until emptied.",
                 Modifier.padding(horizontal = 16.dp),
                 style = MaterialTheme.typography.bodySmall,
             )

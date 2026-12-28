@@ -59,6 +59,7 @@ sealed interface Overlay {
 }
 
 private const val MAX_TEXT_BYTES = 512 * 1024
+private const val DAY_MILLIS = 86_400_000L
 
 class FilesViewModel(app: Application) : AndroidViewModel(app) {
     init {
@@ -134,7 +135,11 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
                 delay(500)
                 val folders = hashSetOf(first)
                 while (true) folders.add(changed.tryReceive().getOrNull() ?: break)
-                tabs.filter { it.path in folders }.forEach { load(it, quiet = true) }
+                tabs.filter { it.path in folders }.forEach {
+                    // Cancelling a slow listing on every change would never finish one.
+                    it.loader?.join()
+                    load(it, quiet = true)
+                }
             }
         }
     }
@@ -169,7 +174,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
             var reason: String? = null
             for (path in paths) {
                 try {
-                    Storage.of(path).moveToTrash(getApplication(), path)
+                    Storage.of(path).moveToTrash(getApplication(), path, trashDays * DAY_MILLIS)
                     moved++
                 } catch (e: CancellationException) {
                     throw e
@@ -430,12 +435,18 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         val dest = tab.path ?: return
         val paths = clipboard?.paths.orEmpty()
         viewModelScope.launch {
-            val storage = Storage.of(dest)
-            found(
-                paths.any {
-                    Storage.parent(it) != dest && storage.exists(storage.child(dest, Storage.name(it)))
-                },
-            )
+            try {
+                val storage = Storage.of(dest)
+                found(
+                    paths.any {
+                        Storage.parent(it) != dest && storage.exists(storage.child(dest, Storage.name(it)))
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = e.message
+            }
         }
     }
 
@@ -537,11 +548,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         watchOpenFolders()
-        val days = trashDays
-        if (days > 0) {
-            viewModelScope.launch {
-                runCatching { Storage.cleanTrash(app, System.currentTimeMillis() - days * 86_400_000L) }
-            }
-        }
+        // Each item carries its own expiry, set when it was thrown away.
+        viewModelScope.launch { runCatching { Storage.cleanTrash(app) } }
     }
 }

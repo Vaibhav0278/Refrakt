@@ -76,7 +76,9 @@ object LocalStorage : StorageProvider {
     /** java.io cannot name these, so look in the parent's listing. */
     private fun listed(location: String): Entry? {
         val parent = parent(location) ?: return null
-        return decodeEntries(Native.list(parent, SortKey.NAME.ordinal, true, true)).firstOrNull { it.path == location }
+        // A folder that has since gone holds nothing.
+        val entries = runCatching { decodeEntries(Native.list(parent, SortKey.NAME.ordinal, true, true)) }
+        return entries.getOrNull()?.firstOrNull { it.path == location }
     }
 
     override suspend fun exists(location: String) = io {
@@ -131,9 +133,9 @@ object LocalStorage : StorageProvider {
         volumeOf(context, location) != null &&
             location.split('/').none { it.equals(TRASH_DIR, ignoreCase = true) }
 
-    override suspend fun moveToTrash(context: Context, location: String) = io {
+    override suspend fun moveToTrash(context: Context, location: String, keepMillis: Long) = io {
         val root = requireNotNull(volumeOf(context, location)) { "There is no trash on this storage" }
-        Native.trash(root, location, System.currentTimeMillis())
+        Native.trash(root, location, System.currentTimeMillis(), keepMillis)
     }
 
     override suspend fun trashed(context: Context) = io {
@@ -147,8 +149,8 @@ object LocalStorage : StorageProvider {
     override suspend fun restore(item: TrashedItem) = io { Native.trashRestore(item.root, item.id) }
     override suspend fun deleteForever(item: TrashedItem) = io { Native.trashDelete(item.root, item.id) }
 
-    override suspend fun cleanTrash(context: Context, deletedBefore: Long) = io {
-        roots(context).forEach { Native.trashCleanup(it.location, deletedBefore) }
+    override suspend fun cleanTrash(context: Context) = io {
+        roots(context).forEach { Native.trashCleanup(it.location, System.currentTimeMillis()) }
     }
 
     override suspend fun largestFiles(root: String, limit: Int): List<Entry> =

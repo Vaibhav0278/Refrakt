@@ -663,7 +663,7 @@ fn trash_restores_without_overwriting_and_cleans_up_by_age() {
     let root = t.path().join("vol");
     let file = root.join("d/f");
     write(&file, "old");
-    trash::trash(&root, &file, 1000).unwrap();
+    trash::trash(&root, &file, 1000, 0).unwrap();
     assert!(!file.exists());
     let item = trash::list(&root).remove(0);
     assert_eq!((item.original.clone(), item.size), (file.clone(), 3));
@@ -673,10 +673,14 @@ fn trash_restores_without_overwriting_and_cleans_up_by_age() {
     assert_eq!((read(&file), read(&back)), ("new".into(), "old".into()));
     assert!(trash::list(&root).is_empty());
 
-    trash::trash(&root, &root.join("d"), 2000).unwrap();
-    assert_eq!(trash::cleanup(&root, 2000), 0);
-    assert_eq!(trash::cleanup(&root, 2001), 1);
-    assert!(trash::list(&root).is_empty());
+    // Kept for ever, then with an expiry.
+    trash::trash(&root, &root.join("d"), 2000, 0).unwrap();
+    assert_eq!(trash::cleanup(&root, i64::MAX), 0);
+    write(&file, "x");
+    trash::trash(&root, &file, 2000, 100).unwrap();
+    assert_eq!(trash::cleanup(&root, 2100), 0);
+    assert_eq!(trash::cleanup(&root, 2101), 1);
+    assert_eq!(trash::list(&root).len(), 1);
 }
 
 #[test]
@@ -692,16 +696,20 @@ fn trash_refuses_what_it_cannot_undo() {
         root.join("link/outside"),
         root.join("../outside"),
     ] {
-        assert!(trash::trash(&root, &bad, 1).is_err(), "{}", bad.display());
+        assert!(
+            trash::trash(&root, &bad, 1, 0).is_err(),
+            "{}",
+            bad.display()
+        );
     }
-    trash::trash(&root, &root.join("f"), 1).unwrap();
-    assert!(trash::trash(&root, &root.join(".RefraktTrash"), 2).is_err());
+    trash::trash(&root, &root.join("f"), 1, 0).unwrap();
+    assert!(trash::trash(&root, &root.join(".RefraktTrash"), 2, 0).is_err());
     assert!(trash::purge(&root, "..").is_err());
     // A tampered record cannot send a restore outside the volume.
     let id = trash::list(&root).remove(0).id;
     fs::write(
         root.join(".RefraktTrash").join(&id).join("info"),
-        b"1\0../escaped\x001\0",
+        b"1\0../escaped\x001\x000\0",
     )
     .unwrap();
     assert!(trash::restore(&root, &id).is_err());

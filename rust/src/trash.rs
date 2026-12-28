@@ -4,7 +4,8 @@
 //! deleting.
 //!
 //! Each item is a folder holding `info` (where it came from, relative to the
-//! volume, and when) and `data` (the item itself).
+//! volume, when, and when it expires) and `data` (the item itself). The expiry
+//! travels with the item, so a reinstalled app cannot shorten it.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -61,7 +62,8 @@ fn bin(root: &Path) -> io::Result<PathBuf> {
     Ok(bin)
 }
 
-pub fn trash(root: &Path, path: &Path, now_ms: i64) -> io::Result<()> {
+/// `keep_ms` is how long before [`cleanup`] may remove it; 0 means never.
+pub fn trash(root: &Path, path: &Path, now_ms: i64, keep_ms: i64) -> io::Result<()> {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     fs::symlink_metadata(path)?;
     let relative = path.strip_prefix(root).ok().filter(|r| safe(r));
@@ -86,7 +88,12 @@ pub fn trash(root: &Path, path: &Path, now_ms: i64) -> io::Result<()> {
     let result = (|| {
         let mut record = b"1\0".to_vec();
         record.extend_from_slice(relative.as_os_str().as_bytes());
-        record.extend_from_slice(format!("\0{now_ms}\0").as_bytes());
+        let expires = if keep_ms > 0 {
+            now_ms.saturating_add(keep_ms)
+        } else {
+            0
+        };
+        record.extend_from_slice(format!("\0{now_ms}\0{expires}\0").as_bytes());
         let mut file = File::create(item.join("info.tmp"))?;
         file.write_all(&record)?;
         file.sync_all()?;
@@ -108,8 +115,8 @@ fn item_dir(root: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(root.join(DIR).join(id))
 }
 
-/// The original place (relative) and time of deletion.
-fn record(item: &Path) -> Option<(PathBuf, i64)> {
+/// The original place (relative), time of deletion, and expiry (0 for never).
+fn record(item: &Path) -> Option<(PathBuf, i64, i64)> {
     let bytes = fs::read(item.join("info")).ok()?;
     let mut fields = bytes.split(|&b| b == 0);
     if fields.next()? != b"1" {
@@ -117,7 +124,8 @@ fn record(item: &Path) -> Option<(PathBuf, i64)> {
     }
     let relative = PathBuf::from(std::ffi::OsString::from_vec(fields.next()?.to_vec()));
     let time = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
-    safe(&relative).then_some((relative, time))
+    let expires = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+    safe(&relative).then_some((relative, time, expires))
 }
 
 fn ids(root: &Path) -> Vec<String> {
@@ -137,7 +145,7 @@ pub fn list(root: &Path) -> Vec<Item> {
         .into_iter()
         .filter_map(|id| {
             let dir = root.join(DIR).join(&id);
-            let (relative, deleted_ms) = record(&dir)?;
+            let (relative, deleted_ms, _) = record(&dir)?;
             let data = dir.join("data");
             let meta = fs::symlink_metadata(&data).ok()?;
             let size = list::stats(&data, &Job::default()).map_or(0, |s| s.bytes);
@@ -158,7 +166,8 @@ pub fn list(root: &Path) -> Vec<Item> {
 pub fn restore(root: &Path, id: &str) -> io::Result<PathBuf> {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = item_dir(root, id)?;
-    let (relative, _) = record(&dir).ok_or_else(|| refuse("The record of this item is damaged"))?;
+    let (relative, ..) =
+        record(&dir).ok_or_else(|| refuse("The record of this item is damaged"))?;
     let wanted = root.join(relative);
     let parent = wanted
         .parent()
@@ -189,8 +198,8 @@ pub fn purge(root: &Path, id: &str) -> io::Result<()> {
     remove(root, id)
 }
 
-/// Deletes items thrown away before `cutoff_ms`. Returns how many.
-pub fn cleanup(root: &Path, cutoff_ms: i64) -> u64 {
+/// Deletes items whose own expiry has passed. Returns how many.
+pub fn cleanup(root: &Path, now_ms: i64) -> u64 {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut removed = 0;
     for id in ids(root) {
@@ -201,7 +210,9 @@ pub fn cleanup(root: &Path, cutoff_ms: i64) -> u64 {
                 let _ = fs::remove_file(dir.join("info"));
                 let _ = fs::remove_dir(&dir);
             }
-            Some((_, time)) if time < cutoff_ms && remove(root, &id).is_ok() => removed += 1,
+            Some((.., expires)) if expires > 0 && expires < now_ms && remove(root, &id).is_ok() => {
+                removed += 1
+            }
             _ => {}
         }
     }

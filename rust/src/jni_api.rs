@@ -270,12 +270,13 @@ native!(
         root: JString<'l>,
         target: JString<'l>,
         now: jlong,
+        keep: jlong,
     ) -> (),
     (),
     {
         let root = path(env, &root)?;
         let target = path(env, &target)?;
-        trash::trash(&root, &target, now)
+        trash::trash(&root, &target, now, keep)
     }
 );
 
@@ -325,11 +326,11 @@ native!(
 );
 
 native!(
-    Java_dev_facet_files_core_Native_trashCleanup(env, root: JString<'l>, cutoff: jlong) -> jlong,
+    Java_dev_facet_files_core_Native_trashCleanup(env, root: JString<'l>, now: jlong) -> jlong,
     0,
     {
         let root = path(env, &root)?;
-        Ok(trash::cleanup(&root, cutoff) as jlong)
+        Ok(trash::cleanup(&root, now) as jlong)
     }
 );
 
