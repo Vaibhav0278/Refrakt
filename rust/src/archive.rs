@@ -209,6 +209,7 @@ pub fn extract_within(
                 }
                 if complete {
                     journal.finished(&item)?;
+                    dirty.add(&earlier);
                     job.done_bytes.fetch_add(f.size(), Relaxed);
                     continue;
                 }

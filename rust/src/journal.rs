@@ -157,7 +157,7 @@ impl Journal {
     }
 
     pub fn replacing(&mut self, key: &OsStr) -> io::Result<()> {
-        self.append(&[b"R", key.as_bytes()], false)?;
+        self.append(&[b"R", key.as_bytes()], true)?;
         self.replacing.insert(key.as_bytes().to_vec());
         Ok(())
     }

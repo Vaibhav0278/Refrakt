@@ -276,6 +276,10 @@ impl Transfer<'_> {
                 .target(key)
                 .is_some_and(|t| fs::metadata(t).is_ok_and(|m| m.is_file()));
             if self.moving || still_there {
+                // An earlier run may have stopped before syncing its folders.
+                if let Some(target) = self.journal.target(key) {
+                    self.dirty.add(&target);
+                }
                 self.job.done_bytes.fetch_add(meta.len(), Relaxed);
                 return Ok(u64::from(self.moving));
             }
@@ -383,17 +387,22 @@ impl Transfer<'_> {
     /// The copy of the file `src` is in place.
     fn complete(&mut self, src: &Path, target: &Path) -> io::Result<()> {
         self.dirty.add(target);
-        if self.moving {
-            // The copy, contents and name, must be on disk before the
-            // original goes.
+        // The copy, contents and name, must be on disk before the original
+        // goes, or before a replaced file is recorded as dealt with.
+        if self.moving || self.conflict == Conflict::Overwrite {
             File::open(target)?.sync_all()?;
             durable::sync_parent(target)?;
+        }
+        if self.moving {
             let key = src.as_os_str();
             self.journal.leaving(key)?;
             if let Err(e) = fs::remove_file(src) {
                 self.journal.stayed(key)?;
                 return Err(e);
             }
+            // So that the original cannot come back after it is recorded as
+            // moved. It is gone either way, so a failure here is not one.
+            let _ = durable::sync_parent(src);
         }
         self.journal.finished(src.as_os_str())?;
         self.job.item_done();
