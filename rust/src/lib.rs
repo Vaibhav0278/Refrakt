@@ -5,6 +5,8 @@ pub mod archive;
 pub mod job;
 pub mod journal;
 pub mod list;
+pub mod names;
 pub mod ops;
+pub mod trash;
 
 mod jni_api;

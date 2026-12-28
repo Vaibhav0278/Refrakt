@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
@@ -81,13 +82,12 @@ import dev.facet.files.FilesViewModel
 import dev.facet.files.Overlay
 import dev.facet.files.core.Entry
 import dev.facet.files.core.formatSize
+import dev.facet.files.core.shown
 import dev.facet.files.storage.Storage
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-
-private const val SEARCH_LIMIT = 500
 
 private val STANDARD_FOLDERS = listOf(
     Environment.DIRECTORY_DOWNLOADS, Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES,
@@ -142,9 +142,10 @@ fun HomeScreen(model: FilesViewModel) {
     val tools = listOf(
         Shortcut("Largest files", Icons.Rounded.DataUsage, Accent.pink) { model.overlay = Overlay.Largest(primary) },
         Shortcut("Search", Icons.Rounded.Search, Accent.blue) { model.overlay = Overlay.Search(primary) },
+        Shortcut("Trash", Icons.Rounded.Delete, Accent.red) { model.openTrash() },
     )
     val bookmarks = model.bookmarks.map { path ->
-        Shortcut(Storage.name(path), Icons.Rounded.Bookmark, Accent.amber, path, { model.toggleBookmark(path) }) {
+        Shortcut(Storage.label(path), Icons.Rounded.Bookmark, Accent.amber, path, { model.toggleBookmark(path) }) {
             model.open(path)
         }
     }
@@ -287,7 +288,7 @@ fun Page(
     ) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { content() } }
 }
 
-private data class Results(val entries: List<Entry> = emptyList(), val busy: Boolean = false, val error: String? = null)
+internal data class Results(val entries: List<Entry> = emptyList(), val busy: Boolean = false, val error: String? = null)
 
 private suspend fun results(load: suspend () -> List<Entry>): Results = try {
     Results(load())
@@ -298,7 +299,7 @@ private suspend fun results(load: suspend () -> List<Entry>): Results = try {
 }
 
 @Composable
-private fun ResultList(model: FilesViewModel, results: Results, empty: String) {
+internal fun ResultList(model: FilesViewModel, results: Results, empty: String) {
     val context = LocalContext.current
     val haptics = rememberHaptics()
     Column(Modifier.fillMaxSize()) {
@@ -308,7 +309,7 @@ private fun ResultList(model: FilesViewModel, results: Results, empty: String) {
         FileGrid(
             entries = results.entries,
             roots = model.volumes.mapTo(HashSet()) { it.location },
-            subtitle = { "${if (it.isDir) "Folder" else formatSize(it.size)} · ${Storage.parent(it.path).orEmpty()}" },
+            subtitle = { "${if (it.isDir) "Folder" else formatSize(it.size)} · ${Storage.parent(it.path).orEmpty().shown()}" },
             onClick = {
                 haptics.tap()
                 openEntry(model, context, it)
@@ -320,33 +321,6 @@ private fun ResultList(model: FilesViewModel, results: Results, empty: String) {
                 model.reveal(entry.path)
             },
         )
-    }
-}
-
-@Composable
-fun SearchScreen(model: FilesViewModel, root: String) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val found by produceState(Results(), query, root) {
-        if (query.isBlank()) {
-            value = Results()
-            return@produceState
-        }
-        value = Results(busy = true)
-        delay(300)
-        value = results { Storage.of(root).search(root, query, model.showHidden, SEARCH_LIMIT) }
-    }
-    Page("Search ${Storage.name(root)}", onBack = { model.overlay = null }) {
-        Column {
-            TextField(
-                query,
-                { query = it },
-                Modifier.fillMaxWidth(),
-                placeholder = { Text("File or folder name") },
-                singleLine = true,
-            )
-            if (found.entries.size >= SEARCH_LIMIT) Text("Showing the first $SEARCH_LIMIT matches", Modifier.padding(8.dp))
-            ResultList(model, found, if (query.isBlank()) "Long press a result to open its folder" else "No matches")
-        }
     }
 }
 
@@ -364,7 +338,7 @@ fun ArchiveScreen(model: FilesViewModel, archive: Entry) {
         value = results { Storage.of(archive.path).archiveEntries(archive.path) }
     }
     Page(
-        archive.name,
+        archive.label,
         onBack = { model.overlay = null },
         actions = { ActionIcon(Icons.Rounded.Unarchive, "Extract") { model.extract(archive.path) } },
     ) {
@@ -374,7 +348,7 @@ fun ArchiveScreen(model: FilesViewModel, archive: Entry) {
             LazyColumn(Modifier.fillMaxSize()) {
                 items(found.entries) { entry ->
                     ListItem(
-                        headlineContent = { Text(entry.name) },
+                        headlineContent = { Text(entry.label) },
                         supportingContent = { Text(if (entry.isDir) "Folder" else formatSize(entry.size)) },
                     )
                 }
@@ -392,7 +366,7 @@ fun ImageScreen(model: FilesViewModel, entry: Entry) {
         value = withContext(Dispatchers.IO) { runCatching { decodeSampled(context, entry.path, 4096) } }
     }
     Page(
-        entry.name,
+        entry.label,
         onBack = { model.overlay = null },
         actions = {
             TextButton(onClick = { openExternally(context, entry)?.let { model.message = it } }) { Text("Open with") }
@@ -434,7 +408,7 @@ fun TextScreen(model: FilesViewModel, editor: Overlay.Text) {
     // Drop the prompt if a save lands while it is open.
     LaunchedEffect(changed) { if (!changed) confirmDiscard = false }
     Page(
-        (if (changed) "• " else "") + editor.entry.name,
+        (if (changed) "• " else "") + editor.entry.label,
         onBack = { if (changed) confirmDiscard = true else model.overlay = null },
         actions = { if (changed) ActionIcon(Icons.Rounded.Check, "Save", model::saveText) },
     ) {

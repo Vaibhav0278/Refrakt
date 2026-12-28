@@ -109,6 +109,7 @@ fun FacetApp(model: FilesViewModel) {
             is Overlay.Pdf -> PdfScreen(model, overlay.entry)
             Overlay.Settings -> SettingsScreen(model)
             Overlay.Operations -> OperationsScreen { model.overlay = null }
+            Overlay.Trash -> TrashScreen(model)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
     }
@@ -190,6 +191,7 @@ private fun Browser(model: FilesViewModel) {
                                         })
                                     }
                                     add((if (model.showHidden) "Hide hidden files" else "Show hidden files") to model::toggleHidden)
+                                    add("Trash" to model::openTrash)
                                     add("File operations" to { model.overlay = Overlay.Operations })
                                     add("Settings" to { model.overlay = Overlay.Settings })
                                 },

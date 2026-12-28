@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use sha2::{Digest, Sha256};
 
 use crate::job::Job;
+use crate::{names, trash};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -36,8 +38,7 @@ impl SortKey {
     }
 }
 
-/// Names that are not valid UTF-8 cannot round-trip through Java, so they are
-/// left out rather than shown under a path that would not resolve.
+/// Names that are not valid UTF-8 are escaped, see [`names`].
 fn entry(path: &Path) -> Option<Entry> {
     let link = fs::symlink_metadata(path).ok()?;
     // Follow links for display; a dangling link is shown as itself.
@@ -48,8 +49,8 @@ fn entry(path: &Path) -> Option<Entry> {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as i64);
     Some(Entry {
-        path: path.to_str()?.to_owned(),
-        name: path.file_name()?.to_str()?.to_owned(),
+        path: names::encode_path(path),
+        name: names::encode(path.file_name()?),
         is_dir: meta.is_dir(),
         size: if meta.is_dir() { 0 } else { meta.len() },
         modified_ms,
@@ -156,35 +157,78 @@ fn walk(
     Ok(())
 }
 
+/// What a search leaves out.
+#[derive(Default)]
+pub struct Exclude {
+    /// Skip names starting with a dot, and everything inside them.
+    pub hidden: bool,
+    /// A folder or file name ("node_modules"), or a path below the root
+    /// ("Android/data"). Case is ignored.
+    pub rules: Vec<String>,
+}
+
+impl Exclude {
+    fn matches(&self, name: &str, relative: &str) -> bool {
+        (self.hidden && name.starts_with('.'))
+            || name.eq_ignore_ascii_case(trash::DIR)
+            || self.rules.iter().any(|rule| {
+                let rule = rule.trim().trim_matches('/').to_lowercase();
+                if rule.contains('/') {
+                    relative.to_lowercase() == rule
+                } else {
+                    name.to_lowercase() == rule
+                }
+            })
+    }
+}
+
+/// Breadth-first, so that nearby matches arrive first. Each match is pushed to
+/// the job as it is found, for [`Job::take_found`]. Returns whether it stopped
+/// at `limit`.
 pub fn search(
     root: &Path,
     query: &str,
-    hidden: bool,
+    exclude: &Exclude,
     limit: usize,
     job: &Job,
-) -> io::Result<Vec<Entry>> {
+) -> io::Result<bool> {
     let needle = query.to_lowercase();
-    let mut out = Vec::new();
     if needle.is_empty() || limit == 0 {
-        return Ok(out);
+        return Ok(false);
     }
-    walk(root, job, |path, _| {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            return true;
+    // An unreadable root is an error; unreadable folders below it are skipped.
+    fs::read_dir(root)?;
+    let mut queue = VecDeque::from([root.to_path_buf()]);
+    let mut matches = 0;
+    while let Some(dir) = queue.pop_front() {
+        job.check()?;
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
         };
-        let relative = path.strip_prefix(root).unwrap_or(&path);
-        let is_hidden = relative
-            .components()
-            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
-        if (hidden || !is_hidden) && name.to_lowercase().contains(&needle) {
-            if let Some(found) = entry(&path) {
-                out.push(found);
+        for child in read.flatten() {
+            job.check()?;
+            let path = child.path();
+            let name = names::encode(child.file_name());
+            let relative = names::encode_path(path.strip_prefix(root).unwrap_or(&path));
+            if exclude.matches(&name, &relative) {
+                continue;
+            }
+            // Does not follow links.
+            if child.file_type().is_ok_and(|t| t.is_dir()) {
+                queue.push_back(path.clone());
+            }
+            if name.to_lowercase().contains(&needle) {
+                if let Some(found) = entry(&path) {
+                    job.found(found);
+                    matches += 1;
+                    if matches >= limit {
+                        return Ok(true);
+                    }
+                }
             }
         }
-        out.len() < limit
-    })?;
-    sort(&mut out, SortKey::Name, true);
-    Ok(out)
+    }
+    Ok(false)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -218,7 +262,8 @@ pub fn largest_files(root: &Path, limit: usize, job: &Job) -> io::Result<Vec<Ent
     use std::cmp::Reverse;
     let mut heap = std::collections::BinaryHeap::new();
     walk(root, job, |path, m| {
-        if m.is_file() {
+        let trashed = path.components().any(|c| c.as_os_str() == trash::DIR);
+        if m.is_file() && !trashed {
             heap.push(Reverse((m.len(), path)));
             if heap.len() > limit {
                 heap.pop();

@@ -28,11 +28,11 @@ data class OperationSpec(
 
     val detail: String
         get() {
-            val what = sources.singleOrNull()?.let { Storage.name(it) } ?: "${sources.size} items"
+            val what = sources.singleOrNull()?.let { Storage.label(it) } ?: "${sources.size} items"
             return when (type) {
                 OperationType.DELETE -> what
-                OperationType.COMPRESS -> "$what into ${Storage.name(dest)}"
-                else -> "$what to ${Storage.name(dest)}"
+                OperationType.COMPRESS -> "$what into ${Storage.label(dest)}"
+                else -> "$what to ${Storage.label(dest)}"
             }
         }
 

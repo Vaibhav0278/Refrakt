@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.facet.files.core.Conflict
@@ -16,10 +17,13 @@ import dev.facet.files.ops.OperationCenter
 import dev.facet.files.ops.OperationType
 import dev.facet.files.storage.Capability
 import dev.facet.files.storage.Storage
+import dev.facet.files.storage.TrashedItem
+import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -44,6 +48,7 @@ enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK
 
 sealed interface Overlay {
     data object Operations : Overlay
+    data object Trash : Overlay
     data object Settings : Overlay
     data class Pdf(val entry: Entry) : Overlay
     data class Search(val root: String) : Overlay
@@ -107,6 +112,127 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     /** Drives may have been added or removed. */
     private fun reloadVolumes() {
         volumes = Storage.roots(getApplication())
+    }
+
+    // Live updates
+
+    private val changed = Channel<String>(Channel.UNLIMITED)
+    private val watchers = HashMap<String, Closeable>()
+
+    private fun watchOpenFolders() {
+        viewModelScope.launch {
+            snapshotFlow { tabs.mapNotNullTo(HashSet()) { it.path } }.collect { open ->
+                (watchers.keys - open).toList().forEach { watchers.remove(it)?.close() }
+                (open - watchers.keys).forEach { folder ->
+                    Storage.of(folder).watch(folder) { changed.trySend(folder) }?.let { watchers[folder] = it }
+                }
+            }
+        }
+        viewModelScope.launch {
+            for (first in changed) {
+                // A burst of changes should cause one reload.
+                delay(500)
+                val folders = hashSetOf(first)
+                while (true) folders.add(changed.tryReceive().getOrNull() ?: break)
+                tabs.filter { it.path in folders }.forEach { load(it, quiet = true) }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        watchers.values.forEach { it.close() }
+    }
+
+    // Trash
+
+    /** Days an item stays in the trash; 0 keeps it until deleted by hand. */
+    var trashDays by mutableStateOf(prefs.getInt("trashDays", 30))
+        private set
+    var trashed by mutableStateOf<List<TrashedItem>?>(null)
+        private set
+
+    fun chooseTrashDays(days: Int) {
+        trashDays = days
+        prefs.edit().putInt("trashDays", days).apply()
+    }
+
+    fun canTrash(paths: List<String>): Boolean = paths.all {
+        val storage = Storage.of(it)
+        Capability.TRASH in storage.capabilities(it) && storage.canTrash(getApplication(), it)
+    }
+
+    fun trash(paths: List<String>) {
+        val target = tab
+        target.selection = emptySet()
+        viewModelScope.launch {
+            var moved = 0
+            var reason: String? = null
+            for (path in paths) {
+                try {
+                    Storage.of(path).moveToTrash(getApplication(), path)
+                    moved++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    reason = "${Storage.label(path)}: ${e.message}"
+                }
+            }
+            message = when {
+                reason == null -> "Moved $moved to Trash"
+                else -> "${paths.size - moved} of ${paths.size} could not be moved to Trash and were left in place. $reason"
+            }
+            outcome = reason == null
+            refresh()
+        }
+    }
+
+    fun openTrash() {
+        overlay = Overlay.Trash
+        trashed = null
+        reloadTrash()
+    }
+
+    private fun reloadTrash() {
+        viewModelScope.launch { trashed = Storage.trashed(getApplication()) }
+    }
+
+    private fun trashAction(items: List<TrashedItem>, done: String, action: suspend (TrashedItem) -> Unit) {
+        viewModelScope.launch {
+            var failure: String? = null
+            for (item in items) {
+                try {
+                    action(item)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failure = "${Storage.label(item.original)}: ${e.message}"
+                }
+            }
+            message = failure ?: done
+            outcome = failure == null
+            reloadTrash()
+            refresh()
+        }
+    }
+
+    fun restore(item: TrashedItem) {
+        trashAction(listOf(item), "Restored ${Storage.label(item.original)}") {
+            Storage.of(it.original).restore(it)
+        }
+    }
+
+    fun deleteForever(items: List<TrashedItem>) =
+        trashAction(items, "Deleted permanently") { Storage.of(it.original).deleteForever(it) }
+
+    // Search
+
+    /** Folder names or paths that search skips, separated by commas. */
+    var searchExclusions by mutableStateOf(prefs.getString("searchExclude", "Android/data, Android/obb")!!)
+        private set
+
+    fun chooseSearchExclusions(rules: String) {
+        searchExclusions = rules
+        prefs.edit().putString("searchExclude", rules).apply()
     }
 
     // Navigation
@@ -199,10 +325,11 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         current = tabs.indexOf(next)
     }
 
-    fun load(tab: Tab) {
+    /** A [quiet] load follows a change on disk and shows no progress bar. */
+    fun load(tab: Tab, quiet: Boolean = false) {
         val path = tab.path ?: return
         tab.loader?.cancel()
-        tab.loading = true
+        if (!quiet) tab.loading = true
         val hidden = showHidden || tab.highlight?.let { Storage.name(it).startsWith(".") } == true
         tab.loader = viewModelScope.launch {
             try {
@@ -223,7 +350,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         reloadVolumes()
-        tabs.forEach(::load)
+        tabs.forEach { load(it) }
     }
 
     // Preferences
@@ -404,6 +531,16 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 message = "Save failed: ${e.message}"
                 outcome = false
+            }
+        }
+    }
+
+    init {
+        watchOpenFolders()
+        val days = trashDays
+        if (days > 0) {
+            viewModelScope.launch {
+                runCatching { Storage.cleanTrash(app, System.currentTimeMillis() - days * 86_400_000L) }
             }
         }
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.FileObserver
 import android.os.ParcelFileDescriptor
 import android.os.storage.StorageManager
 import androidx.core.content.FileProvider
@@ -11,10 +12,19 @@ import dev.facet.files.core.Entry
 import dev.facet.files.core.Native
 import dev.facet.files.core.SortKey
 import dev.facet.files.core.decodeEntries
+import dev.facet.files.core.hasUnusualBytes
 import dev.facet.files.core.withJob
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.InputStream
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withContext
 
 /**
@@ -22,6 +32,9 @@ import kotlinx.coroutines.withContext
  * permission (the storage permission before Android 11). Rust does the work.
  */
 object LocalStorage : StorageProvider {
+    /** Same as `trash::DIR` in Rust. */
+    private const val TRASH_DIR = ".RefraktTrash"
+
     override fun handles(location: String) = location.startsWith("/")
 
     override fun roots(context: Context): List<StorageRoot> {
@@ -37,7 +50,7 @@ object LocalStorage : StorageProvider {
         return listOf(StorageRoot("Internal storage", primary, removable = false)) + others
     }
 
-    override fun capabilities(location: String) = setOf(Capability.WRITE, Capability.OPERATIONS)
+    override fun capabilities(location: String) = setOf(Capability.WRITE, Capability.OPERATIONS, Capability.TRASH)
 
     override fun name(location: String): String = File(location).name
     override fun parent(location: String): String? = File(location).parent
@@ -60,11 +73,83 @@ object LocalStorage : StorageProvider {
     override suspend fun list(folder: String, sort: SortKey, ascending: Boolean, hidden: Boolean) =
         io { decodeEntries(Native.list(folder, sort.ordinal, ascending, hidden)) }
 
-    override suspend fun exists(location: String) = io { File(location).exists() }
-    override suspend fun isFolder(location: String) = io { File(location).isDirectory }
+    /** java.io cannot name these, so look in the parent's listing. */
+    private fun listed(location: String): Entry? {
+        val parent = parent(location) ?: return null
+        return decodeEntries(Native.list(parent, SortKey.NAME.ordinal, true, true)).firstOrNull { it.path == location }
+    }
 
-    override suspend fun search(root: String, query: String, hidden: Boolean, limit: Int): List<Entry> =
-        decodeEntries(withJob { Native.search(root, query, hidden, limit, it) })
+    override suspend fun exists(location: String) = io {
+        if (location.hasUnusualBytes()) listed(location) != null else File(location).exists()
+    }
+
+    override suspend fun isFolder(location: String) = io {
+        if (location.hasUnusualBytes()) listed(location)?.isDir == true else File(location).isDirectory
+    }
+
+    override fun search(
+        root: String, query: String, hidden: Boolean, excluded: List<String>, limit: Int,
+    ): Flow<SearchBatch> = channelFlow {
+        val job = Native.jobNew()
+        var worker: Deferred<Boolean>? = null
+        try {
+            val search = async(Dispatchers.IO) {
+                Native.search(root, query, hidden, excluded.toTypedArray(), limit, job)
+            }
+            worker = search
+            while (!search.isCompleted) {
+                delay(150)
+                val found = decodeEntries(Native.searchTake(job))
+                if (found.isNotEmpty()) send(SearchBatch(found))
+            }
+            val truncated = search.await()
+            send(SearchBatch(decodeEntries(Native.searchTake(job)), truncated))
+        } finally {
+            Native.jobCancel(job)
+            // The job must outlive the native call that uses it.
+            withContext(NonCancellable) { worker?.join() }
+            Native.jobFree(job)
+        }
+    }
+
+    override fun watch(folder: String, onChange: () -> Unit): Closeable? {
+        if (folder.hasUnusualBytes()) return null
+        val events = FileObserver.CREATE or FileObserver.DELETE or FileObserver.MOVED_FROM or
+            FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE or FileObserver.DELETE_SELF or FileObserver.MOVE_SELF
+        @Suppress("DEPRECATION")
+        val observer = object : FileObserver(folder, events) {
+            override fun onEvent(event: Int, path: String?) = onChange()
+        }
+        observer.startWatching()
+        return Closeable { observer.stopWatching() }
+    }
+
+    private fun volumeOf(context: Context, location: String): String? =
+        roots(context).map { it.location }.filter { location.startsWith("$it/") }.maxByOrNull { it.length }
+
+    override fun canTrash(context: Context, location: String) =
+        volumeOf(context, location) != null &&
+            location.split('/').none { it.equals(TRASH_DIR, ignoreCase = true) }
+
+    override suspend fun moveToTrash(context: Context, location: String) = io {
+        val root = requireNotNull(volumeOf(context, location)) { "There is no trash on this storage" }
+        Native.trash(root, location, System.currentTimeMillis())
+    }
+
+    override suspend fun trashed(context: Context) = io {
+        roots(context).flatMap { volume ->
+            decodeEntries(Native.trashList(volume.location)).map {
+                TrashedItem(volume.location, it.path, it.name, it.isDir, it.size, it.modified)
+            }
+        }
+    }
+
+    override suspend fun restore(item: TrashedItem) = io { Native.trashRestore(item.root, item.id) }
+    override suspend fun deleteForever(item: TrashedItem) = io { Native.trashDelete(item.root, item.id) }
+
+    override suspend fun cleanTrash(context: Context, deletedBefore: Long) = io {
+        roots(context).forEach { Native.trashCleanup(it.location, deletedBefore) }
+    }
 
     override suspend fun largestFiles(root: String, limit: Int): List<Entry> =
         decodeEntries(withJob { Native.largestFiles(root, limit, it) })
@@ -86,12 +171,21 @@ object LocalStorage : StorageProvider {
     }
 
     override suspend fun read(location: String, limit: Int) = io {
-        val file = File(location)
-        require(file.length() <= limit) { "Too large for the built-in editor" }
-        file.readBytes()
+        openInput(location).use { input ->
+            val out = ByteArrayOutputStream()
+            val chunk = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(chunk)
+                if (count < 0) break
+                require(out.size() + count <= limit) { "Too large for the built-in editor" }
+                out.write(chunk, 0, count)
+            }
+            out.toByteArray()
+        }
     }
 
     override suspend fun write(location: String, bytes: ByteArray) = io {
+        require(!location.hasUnusualBytes()) { "Rename this file before editing it" }
         val target = File(location)
         val staging = File.createTempFile(".facet-", ".tmp", target.parentFile)
         try {
@@ -102,13 +196,17 @@ object LocalStorage : StorageProvider {
         }
     }
 
-    override fun openInput(location: String): InputStream = File(location).inputStream()
+    override fun openInput(location: String): InputStream =
+        ParcelFileDescriptor.AutoCloseInputStream(openDescriptor(location))
 
     override fun openDescriptor(location: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(File(location), ParcelFileDescriptor.MODE_READ_ONLY)
+        if (location.hasUnusualBytes()) ParcelFileDescriptor.adoptFd(Native.openRead(location))
+        else ParcelFileDescriptor.open(File(location), ParcelFileDescriptor.MODE_READ_ONLY)
 
-    override fun contentUri(context: Context, location: String): Uri =
-        FileProvider.getUriForFile(context, "${context.packageName}.files", File(location))
+    override fun contentUri(context: Context, location: String): Uri {
+        require(!location.hasUnusualBytes()) { "Rename this file before opening it elsewhere" }
+        return FileProvider.getUriForFile(context, "${context.packageName}.files", File(location))
+    }
 
-    override fun localFile(location: String) = File(location)
+    override fun localFile(location: String) = if (location.hasUnusualBytes()) null else File(location)
 }

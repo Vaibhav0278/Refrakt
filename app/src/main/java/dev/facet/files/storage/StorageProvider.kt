@@ -5,8 +5,11 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import dev.facet.files.core.Entry
 import dev.facet.files.core.SortKey
+import dev.facet.files.core.shown
+import java.io.Closeable
 import java.io.File
 import java.io.InputStream
+import kotlinx.coroutines.flow.Flow
 
 /*
  * A location is an opaque string that only its provider may take apart. For
@@ -24,7 +27,22 @@ enum class Capability {
     WRITE,
     /** Copy, move, delete, compress and extract through the operation queue. */
     OPERATIONS,
+    /** Deleting can be undone. */
+    TRASH,
 }
+
+/** [root] and [id] are the provider's own; [original] is the location it was deleted from. */
+data class TrashedItem(
+    val root: String,
+    val id: String,
+    val original: String,
+    val isDir: Boolean,
+    val size: Long,
+    val deleted: Long,
+)
+
+/** Matches found since the last batch. [truncated] is set on the last one if there were more. */
+data class SearchBatch(val entries: List<Entry>, val truncated: Boolean = false)
 
 /**
  * One way of reaching files. Suspending functions may be called from the main
@@ -49,7 +67,21 @@ interface StorageProvider {
     suspend fun list(folder: String, sort: SortKey, ascending: Boolean, hidden: Boolean): List<Entry>
     suspend fun exists(location: String): Boolean
     suspend fun isFolder(location: String): Boolean
-    suspend fun search(root: String, query: String, hidden: Boolean, limit: Int): List<Entry>
+    /** Matches arrive as they are found. Cancelling the collector stops the search. */
+    fun search(root: String, query: String, hidden: Boolean, excluded: List<String>, limit: Int): Flow<SearchBatch>
+    /** Calls [onChange], on any thread, when the folder's contents change. Null if it cannot. */
+    fun watch(folder: String, onChange: () -> Unit): Closeable?
+
+    /** Whether [location] can go to the trash; if not, deleting it is permanent. */
+    fun canTrash(context: Context, location: String): Boolean
+    /** Fails, leaving the item where it is, if it cannot be moved safely. */
+    suspend fun moveToTrash(context: Context, location: String)
+    suspend fun trashed(context: Context): List<TrashedItem>
+    /** Returns where the item went. Nothing is overwritten. */
+    suspend fun restore(item: TrashedItem): String
+    suspend fun deleteForever(item: TrashedItem)
+    suspend fun cleanTrash(context: Context, deletedBefore: Long)
+
     suspend fun largestFiles(root: String, limit: Int): List<Entry>
     /** [bytes, files, folders] */
     suspend fun stats(location: String): LongArray
@@ -83,6 +115,11 @@ object Storage {
             ?: throw IllegalArgumentException("Unsupported location: $location")
 
     fun roots(context: Context): List<StorageRoot> = providers.flatMap { it.roots(context) }
+    suspend fun trashed(context: Context): List<TrashedItem> =
+        providers.flatMap { it.trashed(context) }.sortedByDescending { it.deleted }
+    suspend fun cleanTrash(context: Context, deletedBefore: Long) =
+        providers.forEach { it.cleanTrash(context, deletedBefore) }
+    fun label(location: String): String = name(location).shown()
 
     fun name(location: String): String = of(location).name(location)
     fun parent(location: String): String? = of(location).parent(location)

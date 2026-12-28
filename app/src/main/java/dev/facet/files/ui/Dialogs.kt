@@ -20,6 +20,7 @@ import dev.facet.files.FilesViewModel
 import dev.facet.files.core.Conflict
 import dev.facet.files.core.Entry
 import dev.facet.files.core.formatSize
+import dev.facet.files.core.shown
 import dev.facet.files.storage.Storage
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -68,22 +69,46 @@ fun BrowserDialogs(model: FilesViewModel, dialog: BrowserDialog, close: () -> Un
             NameDialog("Compress to", "$base.zip", close) { model.compress(dialog.paths, it) }
         }
 
-        is BrowserDialog.Delete -> AlertDialog(
-            onDismissRequest = close,
-            title = { Text("Delete permanently?") },
-            text = {
-                val what = dialog.paths.singleOrNull()?.let { "\"${Storage.name(it)}\"" } ?: "${dialog.paths.size} items"
-                Text("$what will be deleted. There is no trash and this cannot be undone.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    haptics.select()
-                    model.delete(dialog.paths)
-                    close()
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
-        )
+        is BrowserDialog.Delete -> {
+            val canTrash = remember(dialog.paths) { model.canTrash(dialog.paths) }
+            val what = dialog.paths.singleOrNull()?.let { "\"${Storage.label(it)}\"" } ?: "${dialog.paths.size} items"
+            fun permanently() {
+                haptics.select()
+                model.delete(dialog.paths)
+                close()
+            }
+            AlertDialog(
+                onDismissRequest = close,
+                title = { Text(if (canTrash) "Delete?" else "Delete permanently?") },
+                text = {
+                    val kept = when (model.trashDays) {
+                        0 -> "until you delete it from there"
+                        else -> "for ${model.trashDays} days"
+                    }
+                    Text(
+                        if (canTrash) "$what can go to Trash, where it stays $kept and still takes up space."
+                        else "$what cannot go to Trash from here. It will be deleted and this cannot be undone.",
+                    )
+                },
+                confirmButton = {
+                    if (canTrash) {
+                        TextButton(onClick = {
+                            haptics.select()
+                            model.trash(dialog.paths)
+                            close()
+                        }) { Text("Move to Trash") }
+                    } else {
+                        TextButton(onClick = ::permanently) { Text("Delete") }
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        if (canTrash) TextButton(onClick = ::permanently) { Text("Delete permanently") }
+                        TextButton(onClick = close) { Text("Cancel") }
+                    }
+                },
+            )
+        }
 
         BrowserDialog.PasteConflict -> {
             fun paste(conflict: Conflict) {
@@ -156,11 +181,11 @@ private fun PropertiesDialog(entry: Entry, close: () -> Unit) {
     }
     AlertDialog(
         onDismissRequest = close,
-        title = { Text(entry.name) },
+        title = { Text(entry.label) },
         text = {
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Location: ${Storage.parent(entry.path).orEmpty()}")
+                    Text("Location: ${Storage.parent(entry.path).orEmpty().shown()}")
                     Text("Size: $size")
                     Text("Modified: ${formatDate(entry.modified)}")
                     hash?.let { Text("SHA-256: $it") }

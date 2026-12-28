@@ -144,4 +144,4 @@ private fun Breadcrumbs(model: FilesViewModel, path: String) {
 }
 
 fun folderTitle(model: FilesViewModel, path: String): String =
-    model.volumes.firstOrNull { it.location == path }?.name ?: Storage.name(path)
+    model.volumes.firstOrNull { it.location == path }?.name ?: Storage.label(path)

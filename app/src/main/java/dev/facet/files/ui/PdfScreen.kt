@@ -92,8 +92,8 @@ fun PdfScreen(model: FilesViewModel, entry: Entry) {
     DisposableEffect(document) { onDispose { document?.close() } }
     val list = rememberLazyListState()
     val title =
-        if (document == null) entry.name
-        else "${list.firstVisibleItemIndex + 1} / ${document.pages} · ${entry.name}"
+        if (document == null) entry.label
+        else "${list.firstVisibleItemIndex + 1} / ${document.pages} · ${entry.label}"
 
     Page(
         title,

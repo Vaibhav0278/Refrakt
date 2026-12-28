@@ -108,7 +108,7 @@ fun FileGrid(
                 ) {
                     EntryIcon(entry, 84.dp * scale, selected, badge)
                     Text(
-                        entry.name,
+                        entry.label,
                         Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
@@ -121,7 +121,7 @@ fun FileGrid(
                     modifier = clicks.then(outline),
                     colors = ListItemDefaults.colors(containerColor = background),
                     leadingContent = { EntryIcon(entry, 52.dp * scale, selected, badge) },
-                    headlineContent = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    headlineContent = { Text(entry.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text(subtitle(entry), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
