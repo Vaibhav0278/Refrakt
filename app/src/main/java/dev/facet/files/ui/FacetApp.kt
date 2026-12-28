@@ -109,6 +109,7 @@ fun FacetApp(model: FilesViewModel) {
             is Overlay.Pdf -> PdfScreen(model, overlay.entry)
             Overlay.Settings -> SettingsScreen(model)
             Overlay.Operations -> OperationsScreen { model.overlay = null }
+            Overlay.Trash -> TrashScreen(model)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
     }
@@ -159,7 +160,7 @@ private fun Browser(model: FilesViewModel) {
                         actions = {
                             if (path == null) {
                                 ActionIcon(Icons.Rounded.Search, "Search") {
-                                    model.overlay = Overlay.Search(model.volumes.first().path)
+                                    model.overlay = Overlay.Search(model.volumes.first().location)
                                 }
                                 ActionIcon(
                                     if (model.homeGrid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
@@ -190,6 +191,7 @@ private fun Browser(model: FilesViewModel) {
                                         })
                                     }
                                     add((if (model.showHidden) "Hide hidden files" else "Show hidden files") to model::toggleHidden)
+                                    add("Trash" to model::openTrash)
                                     add("File operations" to { model.overlay = Overlay.Operations })
                                     add("Settings" to { model.overlay = Overlay.Settings })
                                 },
@@ -293,8 +295,9 @@ private fun SelectionBar(model: FilesViewModel, show: (BrowserDialog) -> Unit) {
                         fun send(moving: Boolean) {
                             take(moving)
                             model.focus(other)
-                            if (model.hasConflicts()) show(BrowserDialog.PasteConflict)
-                            else model.paste(Conflict.KEEP_BOTH)
+                            model.checkConflicts { found ->
+                                if (found) show(BrowserDialog.PasteConflict) else model.paste(Conflict.KEEP_BOTH)
+                            }
                         }
                         add("Copy to other pane" to { send(false) })
                         add("Move to other pane" to { send(true) })
@@ -332,7 +335,7 @@ private fun PasteBar(model: FilesViewModel, clip: Clipboard, askConflict: () -> 
         }) { Text("Cancel") }
         TextButton(onClick = {
             haptics.tap()
-            if (model.hasConflicts()) askConflict() else model.paste(Conflict.KEEP_BOTH)
+            model.checkConflicts { if (it) askConflict() else model.paste(Conflict.KEEP_BOTH) }
         }) {
             Icon(Icons.Rounded.ContentPaste, null)
             Text(" Paste here")

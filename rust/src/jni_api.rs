@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::os::fd::IntoRawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
@@ -19,7 +20,7 @@ use crate::job::Job;
 use crate::journal::Journal;
 use crate::list::{Entry, SortKey};
 use crate::ops::Conflict;
-use crate::{archive, list, ops};
+use crate::{archive, list, names, ops, trash};
 
 static JOBS: LazyLock<Mutex<HashMap<i64, Arc<Job>>>> = LazyLock::new(Default::default);
 static NEXT_JOB: AtomicI64 = AtomicI64::new(1);
@@ -64,21 +65,28 @@ fn string(env: &mut JNIEnv, s: &JString) -> io::Result<String> {
 }
 
 fn path(env: &mut JNIEnv, s: &JString) -> io::Result<PathBuf> {
-    string(env, s).map(PathBuf::from)
+    string(env, s).map(|text| names::path(&text))
 }
 
-fn paths(env: &mut JNIEnv, array: &JObjectArray) -> io::Result<Vec<PathBuf>> {
+fn strings(env: &mut JNIEnv, array: &JObjectArray) -> io::Result<Vec<String>> {
     let len = env.get_array_length(array).map_err(java_error)?;
     (0..len)
         .map(|i| {
             let item = env.get_object_array_element(array, i).map_err(java_error)?;
             let item = JString::from(item);
-            let result = path(env, &item);
+            let result = string(env, &item);
             // Large selections would otherwise overflow the local ref table.
             env.delete_local_ref(item).map_err(java_error)?;
             result
         })
         .collect()
+}
+
+fn paths(env: &mut JNIEnv, array: &JObjectArray) -> io::Result<Vec<PathBuf>> {
+    Ok(strings(env, array)?
+        .iter()
+        .map(|s| names::path(s))
+        .collect())
 }
 
 /// An empty path means the operation is not recorded.
@@ -88,7 +96,7 @@ fn journal(env: &mut JNIEnv, file: &JString, tag: &JString) -> io::Result<Journa
     if file.is_empty() {
         Ok(Journal::none())
     } else {
-        Journal::open(Path::new(&file), &tag)
+        Journal::open(&names::path(&file), &tag)
     }
 }
 
@@ -221,15 +229,108 @@ native!(
         root: JString<'l>,
         query: JString<'l>,
         hidden: jboolean,
+        excluded: JObjectArray<'l>,
         limit: jint,
         id: jlong,
-    ) -> jbyteArray,
-    std::ptr::null_mut(),
+    ) -> jboolean,
+    0,
     {
         let root = path(env, &root)?;
         let query = string(env, &query)?;
-        let found = list::search(&root, &query, hidden != 0, limit.max(0) as usize, &job(id))?;
+        let exclude = list::Exclude {
+            hidden: hidden == 0,
+            rules: strings(env, &excluded)?,
+        };
+        let cut = list::search(&root, &query, &exclude, limit.max(0) as usize, &job(id))?;
+        Ok(cut as jboolean)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_searchTake(env, id: jlong) -> jbyteArray,
+    std::ptr::null_mut(),
+    {
+        let found = job(id).take_found();
         encode(env, &found)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_openRead(env, file: JString<'l>) -> jint,
+    -1,
+    {
+        // Java takes ownership of the descriptor.
+        Ok(std::fs::File::open(path(env, &file)?)?.into_raw_fd())
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_trash(
+        env,
+        root: JString<'l>,
+        target: JString<'l>,
+        now: jlong,
+        keep: jlong,
+    ) -> (),
+    (),
+    {
+        let root = path(env, &root)?;
+        let target = path(env, &target)?;
+        trash::trash(&root, &target, now, keep)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_trashList(env, root: JString<'l>) -> jbyteArray,
+    std::ptr::null_mut(),
+    {
+        let root = path(env, &root)?;
+        // An entry per item: its id, its old location, and when it was deleted.
+        let found: Vec<Entry> = trash::list(&root)
+            .into_iter()
+            .map(|item| Entry {
+                path: item.id,
+                name: names::encode_path(&item.original),
+                is_dir: item.is_dir,
+                size: item.size,
+                modified_ms: item.deleted_ms,
+            })
+            .collect();
+        encode(env, &found)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_trashRestore(
+        env,
+        root: JString<'l>,
+        item: JString<'l>,
+    ) -> jstring,
+    std::ptr::null_mut(),
+    {
+        let root = path(env, &root)?;
+        let item = string(env, &item)?;
+        let restored = trash::restore(&root, &item)?;
+        java_string(env, &names::encode_path(&restored))
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_trashDelete(env, root: JString<'l>, item: JString<'l>) -> (),
+    (),
+    {
+        let root = path(env, &root)?;
+        let item = string(env, &item)?;
+        trash::purge(&root, &item)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_trashCleanup(env, root: JString<'l>, now: jlong) -> jlong,
+    0,
+    {
+        let root = path(env, &root)?;
+        Ok(trash::cleanup(&root, now) as jlong)
     }
 );
 
@@ -302,17 +403,14 @@ native!(
     (),
     {
         let targets = paths(env, &targets)?;
-        let names = paths(env, &names)?;
+        let names = strings(env, &names)?;
         if targets.len() != names.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Names do not match the selection",
             ));
         }
-        let items: Vec<_> = targets
-            .into_iter()
-            .zip(names.into_iter().map(|n| n.to_string_lossy().into_owned()))
-            .collect();
+        let items: Vec<_> = targets.into_iter().zip(names).collect();
         ops::rename_many(&items)
     }
 );
@@ -380,7 +478,7 @@ native!(
         let parent = path(env, &parent)?;
         let mut journal = journal(env, &record, &tag)?;
         let out = archive::extract(&file, Path::new(&parent), &job(id), &mut journal)?;
-        java_string(env, &out.to_string_lossy())
+        java_string(env, &names::encode_path(&out))
     }
 );
 
@@ -399,6 +497,6 @@ native!(
         let output = path(env, &output)?;
         let mut journal = journal(env, &record, &tag)?;
         let out = archive::compress(&sources, &output, &job(id), &mut journal)?;
-        java_string(env, &out.to_string_lossy())
+        java_string(env, &names::encode_path(&out))
     }
 );

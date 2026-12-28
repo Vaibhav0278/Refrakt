@@ -7,6 +7,7 @@ use facet_core::job::Job;
 use facet_core::journal::Journal;
 use facet_core::list::{self, SortKey};
 use facet_core::ops::{self, Conflict};
+use facet_core::{names, trash};
 use tempfile::tempdir;
 
 fn write(path: &Path, text: &str) {
@@ -42,18 +43,14 @@ fn searches_stats_and_ranks() {
     write(&t.path().join("x/Report.txt"), "12345");
     write(&t.path().join(".cache/report.tmp"), "1");
     let job = Job::default();
-    assert_eq!(
-        list::search(t.path(), "report", false, 10, &job)
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        list::search(t.path(), "report", true, 10, &job)
-            .unwrap()
-            .len(),
-        2
-    );
+    for (hidden, expected) in [(true, 1), (false, 2)] {
+        let exclude = list::Exclude {
+            hidden,
+            rules: Vec::new(),
+        };
+        list::search(t.path(), "report", &exclude, 10, &job).unwrap();
+        assert_eq!(job.take_found().len(), expected);
+    }
     let s = list::stats(t.path(), &job).unwrap();
     assert_eq!((s.bytes, s.files, s.folders), (6, 2, 2));
     assert_eq!(
@@ -568,4 +565,153 @@ fn replace_does_not_cover_a_file_that_appeared_later() {
     .unwrap();
     assert_eq!(read(&dst.join("f")), "mine");
     assert_eq!(read(&dst.join("f (1)")).len(), 4_000_000);
+}
+
+#[test]
+fn unusual_names_round_trip_and_can_be_renamed() {
+    use std::os::unix::ffi::OsStrExt;
+    for raw in [
+        &b"plain \xc3\xa9"[..],
+        b"bad\xff\xfe.txt",
+        "\u{10ff90}".as_bytes(),
+    ] {
+        let name = std::ffi::OsStr::from_bytes(raw);
+        assert_eq!(names::decode(&names::encode(name)), name);
+    }
+    let t = tempdir().unwrap();
+    let odd = std::ffi::OsStr::from_bytes(b"bad\xff.txt");
+    write(&t.path().join(odd), "x");
+    let listed = list::list(t.path(), SortKey::Name, true, false).unwrap();
+    assert_eq!(names::path(&listed[0].path), t.path().join(odd));
+    ops::rename(&names::path(&listed[0].path), "good.txt").unwrap();
+    assert_eq!(read(&t.path().join("good.txt")), "x");
+}
+
+#[test]
+fn search_is_breadth_first_and_honours_exclusions() {
+    let t = tempdir().unwrap();
+    for f in [
+        "a/b/hit3",
+        "hit1",
+        "a/hit2",
+        "Android/data/hit",
+        ".h/hit",
+        ".RefraktTrash/1-0/hit",
+    ] {
+        write(&t.path().join(f), "x");
+    }
+    let exclude = list::Exclude {
+        hidden: true,
+        rules: vec!["android/DATA".into()],
+    };
+    let job = Job::default();
+    assert!(!list::search(t.path(), "HIT", &exclude, 10, &job).unwrap());
+    let names: Vec<_> = job.take_found().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["hit1", "hit2", "hit3"]);
+    assert!(list::search(t.path(), "hit", &exclude, 2, &job).unwrap());
+}
+
+#[test]
+fn extraction_limits_refuse_before_writing() {
+    let t = tempdir().unwrap();
+    let (src, zip, out) = (
+        t.path().join("s"),
+        t.path().join("a.zip"),
+        t.path().join("o"),
+    );
+    write(&src.join("big"), &"x".repeat(1_000_000));
+    fs::create_dir(&out).unwrap();
+    archive::compress(
+        std::slice::from_ref(&src),
+        &zip,
+        &Job::default(),
+        &mut Journal::none(),
+    )
+    .unwrap();
+    let tight = [
+        archive::Limits {
+            entries: 1,
+            ..Default::default()
+        },
+        archive::Limits {
+            bytes: 10,
+            ..Default::default()
+        },
+        archive::Limits {
+            ratio: 5,
+            ratio_from: 10,
+            ..Default::default()
+        },
+        archive::Limits {
+            reserve: u64::MAX,
+            ..Default::default()
+        },
+    ];
+    for limits in tight {
+        let result =
+            archive::extract_within(&zip, &out, &Job::default(), &mut Journal::none(), &limits);
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    }
+    write(&zip, "PK nonsense");
+    assert!(archive::extract(&zip, &out, &Job::default(), &mut Journal::none()).is_err());
+}
+
+#[test]
+fn trash_restores_without_overwriting_and_cleans_up_by_age() {
+    let t = tempdir().unwrap();
+    let root = t.path().join("vol");
+    let file = root.join("d/f");
+    write(&file, "old");
+    trash::trash(&root, &file, 1000, 0).unwrap();
+    assert!(!file.exists());
+    let item = trash::list(&root).remove(0);
+    assert_eq!((item.original.clone(), item.size), (file.clone(), 3));
+
+    write(&file, "new");
+    let back = trash::restore(&root, &item.id).unwrap();
+    assert_eq!((read(&file), read(&back)), ("new".into(), "old".into()));
+    assert!(trash::list(&root).is_empty());
+
+    // Kept for ever, then with an expiry.
+    trash::trash(&root, &root.join("d"), 2000, 0).unwrap();
+    assert_eq!(trash::cleanup(&root, i64::MAX), 0);
+    write(&file, "x");
+    trash::trash(&root, &file, 2000, 100).unwrap();
+    assert_eq!(trash::cleanup(&root, 2100), 0);
+    assert_eq!(trash::cleanup(&root, 2101), 1);
+    assert_eq!(trash::list(&root).len(), 1);
+}
+
+#[test]
+fn trash_refuses_what_it_cannot_undo() {
+    let t = tempdir().unwrap();
+    let root = t.path().join("vol");
+    write(&root.join("f"), "x");
+    write(&t.path().join("outside"), "x");
+    std::os::unix::fs::symlink(t.path(), root.join("link")).unwrap();
+    for bad in [
+        root.clone(),
+        t.path().join("outside"),
+        root.join("link/outside"),
+        root.join("../outside"),
+    ] {
+        assert!(
+            trash::trash(&root, &bad, 1, 0).is_err(),
+            "{}",
+            bad.display()
+        );
+    }
+    trash::trash(&root, &root.join("f"), 1, 0).unwrap();
+    assert!(trash::trash(&root, &root.join(".RefraktTrash"), 2, 0).is_err());
+    assert!(trash::purge(&root, "..").is_err());
+    // A tampered record cannot send a restore outside the volume.
+    let id = trash::list(&root).remove(0).id;
+    fs::write(
+        root.join(".RefraktTrash").join(&id).join("info"),
+        b"1\0../escaped\x001\x000\0",
+    )
+    .unwrap();
+    assert!(trash::restore(&root, &id).is_err());
+    assert_eq!(read(&t.path().join("outside")), "x");
 }

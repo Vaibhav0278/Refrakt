@@ -1,6 +1,5 @@
 package dev.facet.files.ui
 
-import android.os.Build
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -34,7 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.facet.files.FilesViewModel
 import dev.facet.files.Tab
-import java.io.File
+import dev.facet.files.storage.Storage
 
 /** One tab's contents. In split view two of these are on screen. */
 @Composable
@@ -69,7 +68,7 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
     ) {
         if (path != null) Breadcrumbs(model, path)
         if (tab.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        val restricted = path != null && isRestricted(path, model.volumes.map { it.path })
+        val restricted = path != null && Storage.of(path).isRestricted(context, path)
         if (path != null && restricted) {
             Card(Modifier.fillMaxWidth().padding(8.dp)) {
                 Column(Modifier.padding(16.dp)) {
@@ -77,7 +76,7 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
                     Button(
                         onClick = {
                             haptics.tap()
-                            openSystemFiles(context, path, model.volumes.first().path)?.let { model.message = it }
+                            openSystemFiles(context, path, model.volumes.first().location)?.let { model.message = it }
                         },
                         modifier = Modifier.padding(top = 8.dp),
                     ) { Text("View in system Files") }
@@ -92,7 +91,7 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
                     entries = tab.entries,
                     selection = tab.selection,
                     highlight = tab.highlight,
-                    roots = model.volumes.mapTo(HashSet()) { it.path },
+                    roots = model.volumes.mapTo(HashSet()) { it.location },
                     grid = model.grid,
                     state = tab.scroll,
                     onClick = { entry ->
@@ -115,21 +114,14 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
     }
 }
 
-/** Android 11+ keeps every app out of other apps' folders under these two. */
-private fun isRestricted(path: String, roots: List<String>): Boolean =
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && roots.any { root ->
-        listOf("$root/Android/data", "$root/Android/obb").any { path == it || path.startsWith("$it/") }
-    }
-
 private fun toggle(tab: Tab, entry: dev.facet.files.core.Entry) {
     tab.selection = if (entry.path in tab.selection) tab.selection - entry.path else tab.selection + entry.path
 }
 
 @Composable
 private fun Breadcrumbs(model: FilesViewModel, path: String) {
-    val root = model.volumes.map { it.path }.firstOrNull { path == it || path.startsWith("$it/") }
-    val haptics = rememberHaptics()
-    val crumbs = generateSequence(File(path)) { if (it.path == root) null else it.parentFile }.toList().reversed()
+        val haptics = rememberHaptics()
+    val crumbs = generateSequence(path) { if (model.isRoot(it)) null else Storage.parent(it) }.toList().reversed()
     val scroll = rememberScrollState()
     LaunchedEffect(path, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
     Row(
@@ -140,10 +132,10 @@ private fun Breadcrumbs(model: FilesViewModel, path: String) {
         crumbs.forEach { folder ->
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
             Text(
-                folderTitle(model, folder.path),
+                folderTitle(model, folder),
                 Modifier.clickable {
                     haptics.tap()
-                    model.open(folder.path)
+                    model.open(folder)
                 }.padding(horizontal = 6.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.labelLarge,
             )
@@ -152,4 +144,4 @@ private fun Breadcrumbs(model: FilesViewModel, path: String) {
 }
 
 fun folderTitle(model: FilesViewModel, path: String): String =
-    model.volumes.firstOrNull { it.path == path }?.name ?: File(path).name
+    model.volumes.firstOrNull { it.location == path }?.name ?: Storage.label(path)

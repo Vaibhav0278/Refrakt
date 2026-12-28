@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use crate::job::Job;
 use crate::journal::Journal;
 use crate::list;
+use crate::names;
 
 /// What to do when the destination name is already taken.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,7 +74,7 @@ pub fn validate_name(name: &str) -> io::Result<()> {
 
 pub fn create(parent: &Path, name: &str, is_dir: bool) -> io::Result<()> {
     validate_name(name)?;
-    let path = parent.join(name);
+    let path = parent.join(names::decode(name));
     if exists(&path) {
         return Err(error(
             io::ErrorKind::AlreadyExists,
@@ -93,15 +94,14 @@ pub fn create(parent: &Path, name: &str, is_dir: bool) -> io::Result<()> {
 
 pub fn rename(path: &Path, new_name: &str) -> io::Result<()> {
     validate_name(new_name)?;
-    let target = path.with_file_name(new_name);
+    let target = path.with_file_name(names::decode(new_name));
     if target == path {
         return Ok(());
     }
     // Shared storage is case-insensitive: "a" -> "A" looks like it exists.
     let case_only = path
         .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|old| old.to_lowercase() == new_name.to_lowercase());
+        .is_some_and(|old| names::encode(old).to_lowercase() == new_name.to_lowercase());
     if exists(&target) && !case_only {
         return Err(error(
             io::ErrorKind::AlreadyExists,
@@ -119,9 +119,9 @@ pub fn rename_many(items: &[(PathBuf, String)]) -> io::Result<()> {
     for (path, name) in items {
         validate_name(name)?;
         fs::symlink_metadata(path)?;
-        let target = path.with_file_name(name);
+        let target = path.with_file_name(names::decode(name));
         // Shared storage ignores case, so "A" and "a" are the same name.
-        if !seen.insert(target.to_string_lossy().to_lowercase()) {
+        if !seen.insert(names::encode_path(&target).to_lowercase()) {
             return Err(error(
                 io::ErrorKind::AlreadyExists,
                 format!("Two items would be named \"{name}\""),

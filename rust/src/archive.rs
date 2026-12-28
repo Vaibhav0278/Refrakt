@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -11,13 +12,58 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::job::Job;
 use crate::journal::Journal;
 use crate::list::{self, Entry};
+use crate::names;
 use crate::ops;
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
 
 fn zip_error(e: zip::result::ZipError) -> io::Error {
     match e {
+        zip::result::ZipError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+            invalid("This archive is damaged: it ends too early")
+        }
         zip::result::ZipError::Io(e) => e,
-        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+        other => invalid(format!(
+            "This archive is damaged or not a supported zip file ({other})"
+        )),
     }
+}
+
+/// What extraction refuses, to stop an archive from filling the storage.
+pub struct Limits {
+    pub entries: usize,
+    pub bytes: u64,
+    /// Above `ratio_from` bytes, expanding more than this many times is refused.
+    pub ratio: u64,
+    pub ratio_from: u64,
+    /// Space that must remain free afterwards.
+    pub reserve: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            entries: 100_000,
+            bytes: 64 << 30,
+            ratio: 200,
+            ratio_from: 1 << 30,
+            reserve: 100 << 20,
+        }
+    }
+}
+
+fn free_space(folder: &Path) -> Option<u64> {
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `info` is only read on success.
+    if unsafe { libc::statvfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    #[allow(clippy::unnecessary_cast)]
+    Some((info.f_bavail as u64).saturating_mul(info.f_frsize as u64))
 }
 
 /// Lists archive contents without extracting. `path` is the name in the zip.
@@ -45,8 +91,26 @@ pub fn extract(
     job: &Job,
     journal: &mut Journal,
 ) -> io::Result<PathBuf> {
+    extract_within(archive, parent, job, journal, &Limits::default())
+}
+
+pub fn extract_within(
+    archive: &Path,
+    parent: &Path,
+    job: &Job,
+    journal: &mut Journal,
+    limits: &Limits,
+) -> io::Result<PathBuf> {
     journal.sweep();
+    let packed = fs::metadata(archive)?.len().max(1);
     let mut zip = ZipArchive::new(File::open(archive)?).map_err(zip_error)?;
+    if zip.len() > limits.entries {
+        return Err(invalid(format!(
+            "Not extracted: the archive holds {} items, more than the limit of {}",
+            zip.len(),
+            limits.entries
+        )));
+    }
     let mut total = 0u64;
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i).map_err(zip_error)?;
@@ -57,9 +121,38 @@ pub fn extract(
                 format!("Unsafe path in archive: {}", f.name()),
             ));
         }
+        if !f.is_dir()
+            && !matches!(
+                f.compression(),
+                CompressionMethod::Stored | CompressionMethod::Deflated
+            )
+        {
+            return Err(invalid(format!(
+                "Not extracted: \"{}\" uses a compression method that is not supported",
+                f.name()
+            )));
+        }
         total = total.saturating_add(f.size());
     }
     job.total_bytes.store(total, Relaxed);
+    if total > limits.bytes {
+        return Err(invalid(format!(
+            "Not extracted: it would unpack to more than {} GB",
+            limits.bytes >> 30
+        )));
+    }
+    if total > limits.ratio_from && total / packed > limits.ratio {
+        return Err(invalid(format!(
+            "Not extracted: it expands {} times, which looks like a \"zip bomb\"",
+            total / packed
+        )));
+    }
+    // A resumed run has already used part of the space it needs.
+    if !journal.resumed()
+        && free_space(parent).is_some_and(|free| total.saturating_add(limits.reserve) > free)
+    {
+        return Err(io::Error::other("Not enough free space to extract this"));
+    }
 
     // A resumed run fills the same folder again.
     let resumed = journal.resumed();
@@ -129,7 +222,14 @@ pub fn extract(
                     .write(true)
                     .create_new(true)
                     .open(&staging)?;
-                job.pump(&mut f, &mut out)?;
+                // Never write more than the archive declared.
+                let size = f.size();
+                job.pump(&mut (&mut f).take(size.saturating_add(1)), &mut out)?;
+                if out.metadata()?.len() != size {
+                    return Err(invalid(
+                        "This archive is damaged: a file has the wrong size",
+                    ));
+                }
                 out.sync_all()?;
                 let target = journal.settle(&item, &target)?;
                 fs::rename(&staging, &target)?;
@@ -248,7 +348,10 @@ fn add(
         .ok()
         .and_then(|p| p.to_str())
         .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "A file name is not valid UTF-8")
+            invalid(format!(
+                "Zip files need readable names. Rename \"{}\" first",
+                names::encode_path(path).replace(|c: char| c >= '\u{10FF80}', "\u{FFFD}")
+            ))
         })?;
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)

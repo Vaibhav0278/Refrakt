@@ -142,6 +142,7 @@ name = "facet_core"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "libc",
  "sha2",
  "tempfile",
  "zip",

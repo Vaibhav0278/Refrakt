@@ -40,3 +40,30 @@ Set `ANDROID_HOME` or `sdk.dir` in `local.properties`.
     rust/src/{list,ops,archive,job}.rs   engine (plain Rust, tested in rust/tests)
     rust/src/jni_api.rs                  JNI boundary
     app/src/main/java/dev/facet/files/   core/ (bridge), ViewModel, ui/
+
+## Storage providers
+
+The UI reaches files through `StorageProvider` (`app/src/main/java/dev/facet/files/storage`).
+A location is a string that only its provider interprets.
+
+| Storage | Today | Planned |
+| --- | --- | --- |
+| Internal shared storage | `LocalStorage` (all-files access) | unchanged |
+| SD cards | `LocalStorage`, by path | SAF where paths are not enough |
+| USB drives | `LocalStorage`, only if Android mounts a path | SAF |
+| User-picked folders | not supported | SAF with persisted permissions |
+
+A SAF provider also needs: registration in `Storage`, a folder picker, and support in the
+operation queue, whose Rust engine currently works on paths only.
+
+## Trash, search and limits
+
+- **Trash** is `<volume>/.RefraktTrash`. Moving there is a rename on the same volume; if that is
+  not possible the item stays where it is. Items are removed after 30 days by default.
+- **Search** streams breadth-first results; type filters and sorting apply without restarting.
+- **Extraction** refuses more than 100,000 entries or 64 GB, more than 200x expansion above 1 GB,
+  and anything that would leave under 100 MB free.
+- **Names** that are not UTF-8 are listed and can be renamed, copied and deleted. Rename them
+  before editing or sharing.
+- **Live updates** use `FileObserver`, which does not see every change (for example over USB/MTP),
+  so Refresh and reload on return remain.

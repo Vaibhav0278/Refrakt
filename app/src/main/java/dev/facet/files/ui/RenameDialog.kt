@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.facet.files.core.Entry
+import dev.facet.files.core.shown
 import dev.facet.files.core.RenameRule
 import dev.facet.files.core.newNames
 import dev.facet.files.core.renameProblem
@@ -93,7 +94,7 @@ fun BatchRenameDialog(entries: List<Entry>, close: () -> Unit, submit: (List<Pai
                 }
                 entries.zip(names).take(PREVIEW).forEach { (entry, name) ->
                     Text(
-                        "${entry.name} → $name",
+                        "${entry.label} → ${name.shown()}",
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,

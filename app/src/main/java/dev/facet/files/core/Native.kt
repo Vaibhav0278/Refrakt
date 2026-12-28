@@ -18,7 +18,20 @@ object Native {
     @JvmStatic external fun jobProgress(id: Long): LongArray
 
     @JvmStatic external fun list(dir: String, sort: Int, ascending: Boolean, hidden: Boolean): ByteArray
-    @JvmStatic external fun search(root: String, query: String, hidden: Boolean, limit: Int, job: Long): ByteArray
+    /** Blocks while searching; collect matches with [searchTake]. True if it stopped at [limit]. */
+    @JvmStatic external fun search(
+        root: String, query: String, hidden: Boolean, excluded: Array<String>, limit: Int, job: Long,
+    ): Boolean
+    @JvmStatic external fun searchTake(job: Long): ByteArray
+    /** A file descriptor that the caller owns, for names java.io cannot express. */
+    @JvmStatic external fun openRead(path: String): Int
+
+    @JvmStatic external fun trash(root: String, path: String, now: Long, keep: Long)
+    /** Entries whose path is the item's id and whose name is its old location. */
+    @JvmStatic external fun trashList(root: String): ByteArray
+    @JvmStatic external fun trashRestore(root: String, id: String): String
+    @JvmStatic external fun trashDelete(root: String, id: String)
+    @JvmStatic external fun trashCleanup(root: String, now: Long): Long
     @JvmStatic external fun largestFiles(root: String, limit: Int, job: Long): ByteArray
     /** [bytes, files, folders] */
     @JvmStatic external fun stats(path: String, job: Long): LongArray

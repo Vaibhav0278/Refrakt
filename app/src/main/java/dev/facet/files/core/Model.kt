@@ -9,7 +9,22 @@ data class Entry(
     val size: Long,
     val modified: Long,
 ) {
+    /** The name as it should be read; [name] keeps the exact bytes. */
+    val label: String get() = name.shown()
     val extension: String get() = if (isDir) "" else name.substringAfterLast('.', "").lowercase()
+}
+
+/** Rust escapes bytes that are not UTF-8 into U+10FF80..U+10FFFF (see names.rs). */
+private fun isEscape(codePoint: Int) = codePoint >= 0x10FF80
+
+/** True if java.io.File cannot express this location. */
+fun String.hasUnusualBytes(): Boolean = codePoints().anyMatch(::isEscape)
+
+fun String.shown(): String {
+    if (!hasUnusualBytes()) return this
+    val out = StringBuilder()
+    codePoints().forEach { out.appendCodePoint(if (isEscape(it)) 0xFFFD else it) }
+    return out.toString()
 }
 
 /** Order matches the codes in Rust. */

@@ -11,13 +11,13 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
 import android.media.ThumbnailUtils
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import dev.facet.files.core.Entry
 import dev.facet.files.core.FileKind
 import dev.facet.files.core.kind
+import dev.facet.files.storage.Storage
 import java.io.File
 import java.util.Collections
 import kotlinx.coroutines.Dispatchers
@@ -55,11 +55,11 @@ suspend fun thumbnail(context: Context, entry: Entry): Bitmap? {
             // runCatching also catches running out of memory on a huge file.
             val made = runCatching {
                 when (entry.kind) {
-                    FileKind.IMAGE -> decodeSampled(entry.path, SIDE)
-                    FileKind.VIDEO -> videoFrame(entry.path)
+                    FileKind.IMAGE -> decodeSampled(context, entry.path, SIDE)
+                    FileKind.VIDEO -> Storage.of(entry.path).localFile(entry.path)?.let { videoFrame(it) }
                     FileKind.PDF -> pdfCover(entry.path)
                     FileKind.TEXT -> textPreview(entry.path)
-                    FileKind.APK -> apkIcon(context, entry.path)
+                    FileKind.APK -> Storage.of(entry.path).localFile(entry.path)?.let { apkIcon(context, it.path) }
                     else -> null
                 }
             }.getOrNull()
@@ -70,11 +70,14 @@ suspend fun thumbnail(context: Context, entry: Entry): Bitmap? {
 }
 
 /** Decodes an image no larger than roughly [target] pixels on its long side. */
-fun decodeSampled(path: String, target: Int): Bitmap? {
+fun decodeSampled(context: Context, location: String, target: Int): Bitmap? {
+    val storage = Storage.of(location)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         // Also handles animated WebP and GIF (first frame) and HEIF.
         runCatching {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
+            val source = storage.localFile(location)?.let { ImageDecoder.createSource(it) }
+                ?: ImageDecoder.createSource(context.contentResolver, storage.contentUri(context, location))
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val width = info.size.width
                 val height = info.size.height
@@ -89,24 +92,25 @@ fun decodeSampled(path: String, target: Int): Bitmap? {
         }.getOrNull()?.let { return it }
     }
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
+    storage.openInput(location).use { BitmapFactory.decodeStream(it, null, bounds) }
     val longest = maxOf(bounds.outWidth, bounds.outHeight)
     if (longest <= 0) return null
     var sample = 1
     while (longest / sample > target) sample *= 2
-    return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return storage.openInput(location).use { BitmapFactory.decodeStream(it, null, options) }
 }
 
 @Suppress("DEPRECATION")
-private fun videoFrame(path: String): Bitmap? =
+private fun videoFrame(file: File): Bitmap? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        ThumbnailUtils.createVideoThumbnail(File(path), Size(SIDE, SIDE), null)
+        ThumbnailUtils.createVideoThumbnail(file, Size(SIDE, SIDE), null)
     } else {
-        ThumbnailUtils.createVideoThumbnail(path, MediaStore.Images.Thumbnails.MINI_KIND)
+        ThumbnailUtils.createVideoThumbnail(file.path, MediaStore.Images.Thumbnails.MINI_KIND)
     }
 
 private fun pdfCover(path: String): Bitmap? = synchronized(PdfLock) {
-    ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+    Storage.of(path).openDescriptor(path).use { descriptor ->
         PdfRenderer(descriptor).use { renderer ->
             renderer.openPage(0).use { page ->
                 val scale = SIDE.toFloat() / maxOf(page.width, page.height)
@@ -126,7 +130,7 @@ private fun pdfCover(path: String): Bitmap? = synchronized(PdfLock) {
 /** The first lines of the file, drawn as a small page. */
 private fun textPreview(path: String): Bitmap? {
     val bytes = ByteArray(1500)
-    val count = File(path).inputStream().use { it.read(bytes) }
+    val count = Storage.of(path).openInput(path).use { it.read(bytes) }
     if (count <= 0) return null
     val text = String(bytes, 0, count, Charsets.UTF_8)
     // Binary content would only draw as noise.

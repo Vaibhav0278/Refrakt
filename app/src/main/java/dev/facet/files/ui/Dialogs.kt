@@ -19,10 +19,9 @@ import androidx.compose.ui.unit.dp
 import dev.facet.files.FilesViewModel
 import dev.facet.files.core.Conflict
 import dev.facet.files.core.Entry
-import dev.facet.files.core.Native
 import dev.facet.files.core.formatSize
-import dev.facet.files.core.withJob
-import java.io.File
+import dev.facet.files.core.shown
+import dev.facet.files.storage.Storage
 import kotlin.coroutines.cancellation.CancellationException
 
 sealed interface BrowserDialog {
@@ -66,26 +65,50 @@ fun BrowserDialogs(model: FilesViewModel, dialog: BrowserDialog, close: () -> Un
         is BrowserDialog.BatchRename -> BatchRenameDialog(dialog.entries, close, model::renameMany)
 
         is BrowserDialog.Compress -> {
-            val base = dialog.paths.singleOrNull()?.let { File(it).nameWithoutExtension } ?: "archive"
+            val base = dialog.paths.singleOrNull()?.let { Storage.name(it).substringBeforeLast('.') } ?: "archive"
             NameDialog("Compress to", "$base.zip", close) { model.compress(dialog.paths, it) }
         }
 
-        is BrowserDialog.Delete -> AlertDialog(
-            onDismissRequest = close,
-            title = { Text("Delete permanently?") },
-            text = {
-                val what = dialog.paths.singleOrNull()?.let { "\"${File(it).name}\"" } ?: "${dialog.paths.size} items"
-                Text("$what will be deleted. There is no trash and this cannot be undone.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    haptics.select()
-                    model.delete(dialog.paths)
-                    close()
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
-        )
+        is BrowserDialog.Delete -> {
+            val canTrash = remember(dialog.paths) { model.canTrash(dialog.paths) }
+            val what = dialog.paths.singleOrNull()?.let { "\"${Storage.label(it)}\"" } ?: "${dialog.paths.size} items"
+            fun permanently() {
+                haptics.select()
+                model.delete(dialog.paths)
+                close()
+            }
+            AlertDialog(
+                onDismissRequest = close,
+                title = { Text(if (canTrash) "Delete?" else "Delete permanently?") },
+                text = {
+                    val kept = when (model.trashDays) {
+                        0 -> "until you delete it from there"
+                        else -> "for ${model.trashDays} days"
+                    }
+                    Text(
+                        if (canTrash) "$what can go to Trash, where it stays $kept and still takes up space."
+                        else "$what cannot go to Trash from here. It will be deleted and this cannot be undone.",
+                    )
+                },
+                confirmButton = {
+                    if (canTrash) {
+                        TextButton(onClick = {
+                            haptics.select()
+                            model.trash(dialog.paths)
+                            close()
+                        }) { Text("Move to Trash") }
+                    } else {
+                        TextButton(onClick = ::permanently) { Text("Delete") }
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        if (canTrash) TextButton(onClick = ::permanently) { Text("Delete permanently") }
+                        TextButton(onClick = close) { Text("Cancel") }
+                    }
+                },
+            )
+        }
 
         BrowserDialog.PasteConflict -> {
             fun paste(conflict: Conflict) {
@@ -145,7 +168,7 @@ private suspend fun attempt(block: suspend () -> String): String = try {
 private fun PropertiesDialog(entry: Entry, close: () -> Unit) {
     val size by produceState("Calculating…", entry.path) {
         value = attempt {
-            val (bytes, files, folders) = withJob { Native.stats(entry.path, it) }
+            val (bytes, files, folders) = Storage.of(entry.path).stats(entry.path)
             formatSize(bytes) + if (entry.isDir) " in $files files, $folders folders" else " ($bytes bytes)"
         }
     }
@@ -153,16 +176,16 @@ private fun PropertiesDialog(entry: Entry, close: () -> Unit) {
     val hash by produceState<String?>(null, wantHash) {
         if (wantHash) {
             value = "Calculating…"
-            value = attempt { withJob { Native.sha256(entry.path, it) } }
+            value = attempt { Storage.of(entry.path).sha256(entry.path) }
         }
     }
     AlertDialog(
         onDismissRequest = close,
-        title = { Text(entry.name) },
+        title = { Text(entry.label) },
         text = {
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Location: ${File(entry.path).parent}")
+                    Text("Location: ${Storage.parent(entry.path).orEmpty().shown()}")
                     Text("Size: $size")
                     Text("Modified: ${formatDate(entry.modified)}")
                     hash?.let { Text("SHA-256: $it") }

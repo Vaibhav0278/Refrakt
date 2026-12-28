@@ -1,6 +1,9 @@
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::Duration;
+
+use crate::list::Entry;
 
 /// Progress counters and pause/cancel flags shared between a worker and the UI.
 #[derive(Default)]
@@ -8,12 +11,25 @@ pub struct Job {
     cancelled: AtomicBool,
     paused: AtomicBool,
     kept: AtomicBool,
+    matches: Mutex<Vec<Entry>>,
     pub done_bytes: AtomicU64,
     pub total_bytes: AtomicU64,
     pub done_items: AtomicU64,
 }
 
 impl Job {
+    pub fn found(&self, entry: Entry) {
+        self.matches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(entry);
+    }
+
+    /// Search results not yet collected.
+    pub fn take_found(&self) -> Vec<Entry> {
+        std::mem::take(&mut *self.matches.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Relaxed);
     }
