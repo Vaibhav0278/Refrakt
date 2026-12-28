@@ -34,7 +34,7 @@ import dev.facet.files.ops.Status
 private fun statusText(operation: Operation): String = when (operation.status) {
     Status.QUEUED -> "Waiting"
     Status.PAUSED -> "Paused"
-    Status.INTERRUPTED -> "Interrupted"
+    Status.INTERRUPTED -> operation.error?.let { "Interrupted: $it" } ?: "Interrupted"
     Status.FAILED -> "Failed: ${operation.error}"
     Status.RUNNING ->
         if (operation.total > 0) "${formatSize(operation.done)} of ${formatSize(operation.total)}"

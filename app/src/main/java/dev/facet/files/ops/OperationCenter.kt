@@ -47,6 +47,8 @@ object OperationCenter {
     private val scope = MainScope()
     private var worker: Job? = null
     private var context: Context? = null
+    private var serviceStarting = false
+    private var serviceActive = false
     private lateinit var folder: File
 
     fun init(appContext: Context) {
@@ -121,6 +123,52 @@ object OperationCenter {
         }
     }
 
+    /** Called only after Android has successfully promoted the service to foreground. */
+    fun serviceStarted() {
+        serviceStarting = false
+        serviceActive = true
+    }
+
+    /** Start queued work after the service has handled its start command. */
+    fun serviceReady() {
+        if (serviceActive) launchWorker()
+    }
+
+    /** Android rejected foreground-service startup; never silently run unprotected work. */
+    fun serviceStartFailed() {
+        serviceStarting = false
+        serviceActive = false
+        operations.filter { it.active }.forEach {
+            it.error = "Android did not allow the background service to start. Resume this operation when Refrakt can run it."
+            if (it.job != 0L) {
+                Native.jobStop(it.job)
+            } else {
+                it.status = Status.INTERRUPTED
+            }
+        }
+        completion = Completion(
+            "Background service could not start. Your operation was saved; open File operations and resume it later.",
+            false,
+        )
+    }
+
+    /**
+     * The service is about to stop itself. Anything queued from now on must start
+     * it again, and must not be interrupted when the old one is destroyed.
+     */
+    fun serviceStopping() {
+        serviceActive = false
+    }
+
+    /** A service that disappears unexpectedly must not leave the queue running unprotected. */
+    fun serviceStopped() {
+        // Already handled if it said it was stopping, or never started.
+        if (!serviceActive) return
+        serviceActive = false
+        serviceStarting = false
+        if (operations.any { it.active }) interruptAll()
+    }
+
     private fun discard(operation: Operation) {
         operations.remove(operation)
         val id = operation.spec.id
@@ -135,14 +183,25 @@ object OperationCenter {
 
     private fun start() {
         val app = context ?: return
+        if (serviceActive) {
+            launchWorker()
+            return
+        }
+        if (serviceStarting) return
+
+        serviceStarting = true
         try {
             app.startForegroundService(Intent(app, OperationService::class.java))
-        } catch (e: IllegalStateException) {
-            // Not allowed right now: the work still runs while the app is open.
+        } catch (e: RuntimeException) {
+            // Includes Android's background-start restriction and missing FGS permission/type failures.
+            serviceStartFailed()
         }
-        if (worker?.isActive == true) return
+    }
+
+    private fun launchWorker() {
+        if (!serviceActive || worker?.isActive == true) return
         worker = scope.launch {
-            while (true) {
+            while (serviceActive) {
                 val next = operations.firstOrNull { it.status == Status.QUEUED } ?: break
                 run(next)
             }
@@ -154,6 +213,8 @@ object OperationCenter {
         operation.job = job
         operation.cancelRequested = false
         operation.status = Status.RUNNING
+        // An extract that has run before keeps its files when cancelled.
+        val resumed = recordFile(operation.spec.id).length() > 0
         val poller = scope.launch {
             while (true) {
                 delay(300)
@@ -172,7 +233,14 @@ object OperationCenter {
         } catch (e: CancellationException) {
             if (operation.cancelRequested) {
                 discard(operation)
-                completion = Completion("${operation.spec.title} cancelled. Finished items were kept.", true)
+                val message = when {
+                    operation.spec.type == OperationType.DELETE ->
+                        "Delete cancelled. Items already deleted cannot be restored; remaining items were left in place."
+                    operation.spec.type == OperationType.EXTRACT && !resumed ->
+                        "Extract cancelled. The partly extracted files were removed."
+                    else -> "${operation.spec.title} cancelled. Finished items were kept."
+                }
+                completion = Completion(message, true)
             } else {
                 operation.status = Status.INTERRUPTED
             }
