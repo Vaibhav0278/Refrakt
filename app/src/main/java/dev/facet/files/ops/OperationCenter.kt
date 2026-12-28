@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.facet.files.core.Durable
 import dev.facet.files.core.Native
 import java.io.File
 import java.util.concurrent.CancellationException
@@ -73,9 +74,7 @@ object OperationCenter {
         val id = "${System.currentTimeMillis()}x${(1000..9999).random()}"
         val spec = OperationSpec(id, type, sources, dest, conflict)
         try {
-            val temp = File(folder, "$id.tmp")
-            temp.writeText(spec.toJson())
-            check(temp.renameTo(specFile(id)))
+            Durable.replace(specFile(id), File(folder, "$id.tmp"), spec.toJson().toByteArray())
         } catch (e: Exception) {
             completion = Completion("Could not save the operation: ${e.message}", false)
             return
@@ -169,6 +168,16 @@ object OperationCenter {
         if (operations.any { it.active }) interruptAll()
     }
 
+    /**
+     * The spec goes first, and surely: a spec that came back without its
+     * journal would offer to run a finished operation again from the start.
+     */
+    private fun forget(id: String) {
+        specFile(id).delete()
+        runCatching { Durable.syncFolder(folder) }
+        recordFile(id).delete()
+    }
+
     private fun discard(operation: Operation) {
         operations.remove(operation)
         val id = operation.spec.id
@@ -176,8 +185,7 @@ object OperationCenter {
             val record = recordFile(id)
             // If the drive is missing, there is nothing we can clean up.
             if (record.exists()) runCatching { Native.discardJournal(record.path, id) }
-            record.delete()
-            specFile(id).delete()
+            forget(id)
         }
     }
 
@@ -227,8 +235,7 @@ object OperationCenter {
         try {
             val message = withContext(Dispatchers.IO) { execute(operation.spec, job) }
             operations.remove(operation)
-            recordFile(operation.spec.id).delete()
-            specFile(operation.spec.id).delete()
+            forget(operation.spec.id)
             completion = Completion(message, true)
         } catch (e: CancellationException) {
             if (operation.cancelRequested) {

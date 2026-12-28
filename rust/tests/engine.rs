@@ -715,3 +715,35 @@ fn trash_refuses_what_it_cannot_undo() {
     assert!(trash::restore(&root, &id).is_err());
     assert_eq!(read(&t.path().join("outside")), "x");
 }
+
+#[test]
+fn journal_rejects_damaged_records() {
+    use std::ffi::OsStr;
+    let t = tempdir().unwrap();
+    let record = t.path().join("j");
+    let (one, two) = (OsStr::new("one"), OsStr::new("two"));
+    {
+        let mut journal = Journal::open(&record, "1").unwrap();
+        journal.starting(one, Path::new("/a/one")).unwrap();
+        journal.starting(two, Path::new("/a/two")).unwrap();
+    }
+    let whole = fs::read(&record).unwrap();
+    // A power cut can leave zeros, or lose the end of a record.
+    let mut zeroed = whole.clone();
+    let from = zeroed.len() - 14;
+    zeroed[from..].fill(0);
+    let mut flipped = whole.clone();
+    let at = flipped.windows(6).rposition(|w| w == b"/a/two").unwrap();
+    flipped[at + 1] = b'b';
+    for damaged in [zeroed, flipped, whole[..whole.len() - 3].to_vec()] {
+        fs::write(&record, damaged).unwrap();
+        let journal = Journal::open(&record, "1").unwrap();
+        assert_eq!(journal.target(one), Some("/a/one".into()));
+        assert_eq!(journal.target(two), None);
+    }
+    // Records written before checksums still count.
+    fs::write(&record, b"T\0one\0/old\0D\0one\0").unwrap();
+    let journal = Journal::open(&record, "1").unwrap();
+    assert_eq!(journal.target(one), Some("/old".into()));
+    assert!(journal.is_done(one));
+}
