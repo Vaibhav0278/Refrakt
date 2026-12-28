@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::durable::{self, Dirty};
 use crate::job::Job;
 use crate::journal::Journal;
 use crate::list::{self, Entry};
@@ -169,6 +170,8 @@ pub fn extract_within(
     // What this run made, so that a cancel removes that and nothing else.
     let mut made: Vec<(PathBuf, u64)> = Vec::new();
     let mut folders = BTreeSet::from([root.clone()]);
+    let mut dirty = Dirty::default();
+    dirty.add(&root);
     let result = (|| {
         for i in 0..zip.len() {
             job.check()?;
@@ -206,6 +209,7 @@ pub fn extract_within(
                 }
                 if complete {
                     journal.finished(&item)?;
+                    dirty.add(&earlier);
                     job.done_bytes.fetch_add(f.size(), Relaxed);
                     continue;
                 }
@@ -238,12 +242,21 @@ pub fn extract_within(
             if written.is_err() {
                 let _ = fs::remove_file(&staging);
             }
-            made.push((written?, f.size()));
+            let written = written?;
+            dirty.add(&written);
+            made.push((written, f.size()));
             journal.finished(&item)?;
             job.item_done();
         }
         Ok(())
     })();
+    // Success is only reported once the new names are on disk.
+    let result = result.and_then(|()| {
+        for folder in &folders {
+            dirty.add(folder);
+        }
+        dirty.sync()
+    });
     match result {
         Ok(()) => Ok(root),
         Err(e) => {
@@ -321,6 +334,7 @@ pub fn compress(
         zip.finish().map_err(zip_error)?.sync_all()?;
         let output = journal.settle(key, &output)?;
         fs::rename(&staging, &output)?;
+        durable::sync_parent(&output)?;
         journal.finished(key)?;
         Ok(output)
     })();

@@ -8,6 +8,7 @@ import android.os.FileObserver
 import android.os.ParcelFileDescriptor
 import android.os.storage.StorageManager
 import androidx.core.content.FileProvider
+import dev.facet.files.core.Durable
 import dev.facet.files.core.Entry
 import dev.facet.files.core.Native
 import dev.facet.files.core.SortKey
@@ -191,8 +192,7 @@ object LocalStorage : StorageProvider {
         val target = File(location)
         val staging = File.createTempFile(".facet-", ".tmp", target.parentFile)
         try {
-            staging.writeBytes(bytes)
-            check(staging.renameTo(target)) { "Could not replace the file" }
+            Durable.replace(target, staging, bytes)
         } finally {
             staging.delete()
         }

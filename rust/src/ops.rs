@@ -5,6 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
+use crate::durable::{self, Dirty};
 use crate::job::Job;
 use crate::journal::Journal;
 use crate::list;
@@ -229,6 +230,7 @@ pub fn transfer(
         conflict,
         job,
         journal,
+        dirty: Dirty::default(),
     };
     let mut skipped = 0;
     for src in pending {
@@ -249,6 +251,7 @@ pub fn transfer(
         }
         skipped += transfer.place(src, &target)?;
     }
+    transfer.dirty.sync()?;
     Ok(skipped)
 }
 
@@ -257,6 +260,7 @@ struct Transfer<'a> {
     conflict: Conflict,
     job: &'a Job,
     journal: &'a mut Journal,
+    dirty: Dirty,
 }
 
 impl Transfer<'_> {
@@ -272,6 +276,10 @@ impl Transfer<'_> {
                 .target(key)
                 .is_some_and(|t| fs::metadata(t).is_ok_and(|m| m.is_file()));
             if self.moving || still_there {
+                // An earlier run may have stopped before syncing its folders.
+                if let Some(target) = self.journal.target(key) {
+                    self.dirty.add(&target);
+                }
                 self.job.done_bytes.fetch_add(meta.len(), Relaxed);
                 return Ok(u64::from(self.moving));
             }
@@ -293,7 +301,7 @@ impl Transfer<'_> {
                 {
                     // It was copied completely before the interruption.
                     self.job.done_bytes.fetch_add(meta.len(), Relaxed);
-                    return self.complete(src).map(|()| 0);
+                    return self.complete(src, &target).map(|()| 0);
                 }
                 // Something else is there now. Only "replace" may overwrite it.
                 let replaceable =
@@ -322,9 +330,17 @@ impl Transfer<'_> {
         }
 
         // A rename is instant; it only fails across volumes or when merging.
-        if self.moving && !(meta.is_dir() && exists(&target)) {
+        // Do not even try across volumes: it would cost two synced records.
+        let same_volume = target
+            .parent()
+            .is_some_and(|p| fs::metadata(p).is_ok_and(|m| m.dev() == meta.dev()));
+        if self.moving && same_volume && !(meta.is_dir() && exists(&target)) {
             self.journal.leaving(key)?;
             if fs::rename(src, &target).is_ok() {
+                // Atomic, so the item is in one place or the other whatever
+                // happens; a failure to sync must not report it as unmoved.
+                let _ = durable::sync_parent(&target);
+                let _ = durable::sync_parent(src);
                 self.journal.finished(key)?;
                 self.job.item_done();
                 return Ok(0);
@@ -335,14 +351,19 @@ impl Transfer<'_> {
         if !meta.is_dir() {
             let skip = self.conflict == Conflict::Skip;
             let copied = copy_file(src, &target, &meta, self.job, self.journal, replace, skip)?;
-            return if copied {
-                self.complete(src).map(|()| 0)
+            return if let Some(target) = copied {
+                self.complete(src, &target).map(|()| 0)
             } else {
                 Ok(1)
             };
         }
         if !exists(&target) {
             fs::create_dir(&target)?;
+        }
+        self.dirty.add(&target);
+        if self.moving {
+            // Before anything under it is removed from the source.
+            durable::sync_parent(&target)?;
         }
         // Snapshot first: we remove children while moving.
         let children = fs::read_dir(src)?.collect::<io::Result<Vec<_>>>()?;
@@ -352,6 +373,7 @@ impl Transfer<'_> {
             skipped += self.place(&child.path(), &to)?;
         }
         if self.moving && skipped == 0 {
+            durable::sync_dir(&target)?;
             self.journal.leaving(key)?;
             if let Err(e) = fs::remove_dir(src) {
                 self.journal.stayed(key)?;
@@ -363,7 +385,14 @@ impl Transfer<'_> {
     }
 
     /// The copy of the file `src` is in place.
-    fn complete(&mut self, src: &Path) -> io::Result<()> {
+    fn complete(&mut self, src: &Path, target: &Path) -> io::Result<()> {
+        self.dirty.add(target);
+        // The copy, contents and name, must be on disk before the original
+        // goes, or before a replaced file is recorded as dealt with.
+        if self.moving || self.conflict == Conflict::Overwrite {
+            File::open(target)?.sync_all()?;
+            durable::sync_parent(target)?;
+        }
         if self.moving {
             let key = src.as_os_str();
             self.journal.leaving(key)?;
@@ -371,6 +400,9 @@ impl Transfer<'_> {
                 self.journal.stayed(key)?;
                 return Err(e);
             }
+            // So that the original cannot come back after it is recorded as
+            // moved. It is gone either way, so a failure here is not one.
+            let _ = durable::sync_parent(src);
         }
         self.journal.finished(src.as_os_str())?;
         self.job.item_done();
@@ -410,7 +442,7 @@ fn copy_file(
     journal: &mut Journal,
     replace: bool,
     skip: bool,
-) -> io::Result<bool> {
+) -> io::Result<Option<PathBuf>> {
     if meta.file_type().is_symlink() {
         return Err(error(
             io::ErrorKind::Unsupported,
@@ -439,15 +471,16 @@ fn copy_file(
         // The name was free when chosen, but a pause can last for hours.
         if replace {
             fs::rename(&staging, target)?;
+            Ok(Some(target.to_path_buf()))
         } else if skip && exists(target) {
-            return Ok(false);
+            Ok(None)
         } else {
             let free = journal.settle(src.as_os_str(), target)?;
-            fs::rename(&staging, free)?;
+            fs::rename(&staging, &free)?;
+            Ok(Some(free))
         }
-        Ok(true)
     })();
-    if !matches!(result, Ok(true)) {
+    if !matches!(result, Ok(Some(_))) {
         let _ = fs::remove_file(&staging);
     }
     result

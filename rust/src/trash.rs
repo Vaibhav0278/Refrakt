@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::job::Job;
-use crate::{list, ops};
+use crate::{durable, list, ops};
 
 pub const DIR: &str = ".RefraktTrash";
 
@@ -52,7 +52,10 @@ fn bin(root: &Path) -> io::Result<PathBuf> {
     match fs::symlink_metadata(&bin) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(refuse("Something else is using the trash folder's name")),
-        Err(_) => fs::create_dir(&bin)?,
+        Err(_) => {
+            fs::create_dir(&bin)?;
+            durable::sync_dir(root)?;
+        }
     }
     // Keeps gallery and music apps from showing what was thrown away.
     let marker = bin.join(".nomedia");
@@ -98,12 +101,19 @@ pub fn trash(root: &Path, path: &Path, now_ms: i64, keep_ms: i64) -> io::Result<
         file.write_all(&record)?;
         file.sync_all()?;
         fs::rename(item.join("info.tmp"), item.join("info"))?;
+        // The record has to be on disk before the item moves next to it.
+        durable::sync_dir(&item)?;
+        durable::sync_dir(&bin)?;
         fs::rename(path, item.join("data"))
     })();
     if result.is_err() {
         let _ = fs::remove_file(item.join("info.tmp"));
         let _ = fs::remove_file(item.join("info"));
         let _ = fs::remove_dir(&item);
+    } else {
+        // Moved already, so this can no longer count as a failure.
+        let _ = durable::sync_dir(&item);
+        let _ = durable::sync_dir(parent);
     }
     result
 }
@@ -178,10 +188,18 @@ pub fn restore(root: &Path, id: &str) -> io::Result<PathBuf> {
         return Err(refuse("The original folder now leads to another volume"));
     }
     fs::create_dir_all(parent)?;
+    // Any folders just made have to last as well.
+    for folder in parent.ancestors().take_while(|f| *f != existing) {
+        durable::sync_parent(folder)?;
+    }
     let target = ops::unique(&wanted);
     fs::rename(dir.join("data"), &target)?;
-    let _ = fs::remove_file(dir.join("info"));
-    let _ = fs::remove_dir(&dir);
+    // The record is only dropped once the item is surely back. If not, cleanup
+    // removes the empty shell later.
+    if durable::sync_parent(&target).is_ok() {
+        let _ = fs::remove_file(dir.join("info"));
+        let _ = fs::remove_dir(&dir);
+    }
     Ok(target)
 }
 
