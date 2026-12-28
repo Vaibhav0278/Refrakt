@@ -210,6 +210,13 @@ pub fn transfer(
                     && journal.was_removing(src.as_os_str())
                     && journal.target(src.as_os_str()).is_some_and(|t| exists(&t)) =>
             {
+                // A previous run may have renamed the source but failed while
+                // syncing one of the parent directories. Finish that durability
+                // work before recording the move as complete.
+                let target = journal.target(src.as_os_str()).expect("guard checked target");
+                durable::sync_parent(&target)?;
+                durable::sync_parent(src)?;
+                journal.finished(src.as_os_str())?;
                 continue
             }
             Err(e) => return Err(e),
@@ -337,10 +344,11 @@ impl Transfer<'_> {
         if self.moving && same_volume && !(meta.is_dir() && exists(&target)) {
             self.journal.leaving(key)?;
             if fs::rename(src, &target).is_ok() {
-                // Atomic, so the item is in one place or the other whatever
-                // happens; a failure to sync must not report it as unmoved.
-                let _ = durable::sync_parent(&target);
-                let _ = durable::sync_parent(src);
+                // Do not mark the move finished until both directory entries
+                // have been synced. If either sync fails, the durable "leaving"
+                // journal record lets a later run retry these syncs.
+                durable::sync_parent(&target)?;
+                durable::sync_parent(src)?;
                 self.journal.finished(key)?;
                 self.job.item_done();
                 return Ok(0);
