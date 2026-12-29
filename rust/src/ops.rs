@@ -213,11 +213,13 @@ pub fn transfer(
                 // A previous run may have renamed the source but failed while
                 // syncing one of the parent directories. Finish that durability
                 // work before recording the move as complete.
-                let target = journal.target(src.as_os_str()).expect("guard checked target");
+                let target = journal
+                    .target(src.as_os_str())
+                    .expect("guard checked target");
                 durable::sync_parent(&target)?;
                 durable::sync_parent(src)?;
                 journal.finished(src.as_os_str())?;
-                continue
+                continue;
             }
             Err(e) => return Err(e),
         };
@@ -358,7 +360,16 @@ impl Transfer<'_> {
 
         if !meta.is_dir() {
             let skip = self.conflict == Conflict::Skip;
-            let copied = copy_file(src, &target, &meta, self.job, self.journal, replace, skip)?;
+            let copied = copy_file(
+                src,
+                &target,
+                &meta,
+                self.job,
+                self.journal,
+                replace,
+                skip,
+                || Ok(()),
+            )?;
             return if let Some(target) = copied {
                 self.complete(src, &target).map(|()| 0)
             } else {
@@ -442,7 +453,8 @@ fn same_contents(a: &Path, b: &Path, job: &Job) -> io::Result<bool> {
 
 /// Writes to a staging file first, so a failed or cancelled copy never leaves a
 /// truncated file or destroys the one being overwritten.
-fn copy_file(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_file(
     src: &Path,
     target: &Path,
     meta: &fs::Metadata,
@@ -450,6 +462,8 @@ fn copy_file(
     journal: &mut Journal,
     replace: bool,
     skip: bool,
+    // Runs when the staged copy is complete, before it takes its place.
+    ready: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Option<PathBuf>> {
     if meta.file_type().is_symlink() {
         return Err(error(
@@ -476,6 +490,7 @@ fn copy_file(
             // Best effort: some Android volumes refuse to set timestamps.
             let _ = output.set_modified(time);
         }
+        ready()?;
         // The name was free when chosen, but a pause can last for hours.
         if replace {
             fs::rename(&staging, target)?;

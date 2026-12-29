@@ -7,7 +7,7 @@ use facet_core::job::Job;
 use facet_core::journal::Journal;
 use facet_core::list::{self, SortKey};
 use facet_core::ops::{self, Conflict};
-use facet_core::{names, trash};
+use facet_core::{compare, names, trash};
 use tempfile::tempdir;
 
 fn write(path: &Path, text: &str) {
@@ -746,4 +746,136 @@ fn journal_rejects_damaged_records() {
     let journal = Journal::open(&record, "1").unwrap();
     assert_eq!(journal.target(one), Some("/old".into()));
     assert!(journal.is_done(one));
+}
+
+#[test]
+fn compare_then_sync_copies_safely() {
+    use compare::{Expected, Kind};
+    let t = tempdir().unwrap();
+    let (a, b) = (t.path().join("vol/a"), t.path().join("vol/b"));
+    for (file, text) in [
+        ("same", "s"),
+        ("new/deep", "n"),
+        ("changed", "longer"),
+        ("late", "x"),
+    ] {
+        write(&a.join(file), text);
+    }
+    fs::create_dir_all(a.join("empty")).unwrap();
+    write(&b.join("changed"), "old");
+    write(&b.join("extra"), "e");
+    fs::create_dir_all(&b).unwrap();
+    fs::copy(a.join("same"), b.join("same")).unwrap();
+    let job = Job::default();
+    let found = compare::compare(&a, &b, true, &job).unwrap();
+    assert_eq!(found.same, 1);
+    let list: Vec<_> = found
+        .differences
+        .iter()
+        .map(|d| (d.relative.to_str().unwrap(), d.kind == Kind::OnlyRight))
+        .collect();
+    assert_eq!(
+        list,
+        [
+            ("changed", false),
+            ("empty", false),
+            ("extra", true),
+            ("late", false),
+            ("new/deep", false)
+        ]
+    );
+    assert!(compare::compare(&a, &a.join("new"), false, &job).is_err());
+
+    let old = found.differences[0].right.unwrap();
+    let items = [
+        (
+            Expected::File {
+                size: old.size,
+                modified_ms: old.modified_ms,
+            },
+            "changed".into(),
+        ),
+        (Expected::Folder, "empty".into()),
+        (Expected::Missing, "late".into()),
+        (Expected::Missing, "new/deep".into()),
+    ];
+    // Something appears after the preview: it must survive.
+    write(&b.join("late"), "mine");
+    let volume = t.path().join("vol");
+    let bin = compare::Trash {
+        volume: &volume,
+        now_ms: 1,
+        keep_ms: 0,
+    };
+    let record = t.path().join("j");
+    for _ in 0..2 {
+        let mut journal = Journal::open(&record, "3").unwrap();
+        let skipped = compare::sync(&a, &b, &items, &bin, &job, &mut journal).unwrap();
+        assert_eq!(skipped, 1);
+    }
+    assert_eq!(read(&b.join("changed")), "longer");
+    assert_eq!(read(&b.join("new/deep")), "n");
+    assert_eq!(read(&b.join("late")), "mine");
+    assert_eq!(read(&b.join("extra")), "e");
+    assert!(b.join("empty").is_dir());
+    let binned = trash::list(&volume);
+    assert_eq!(binned.len(), 1);
+    assert_eq!(binned[0].original, b.join("changed"));
+
+    // With nowhere to keep the old file, it is not replaced.
+    write(&b.join("changed"), "keep me");
+    let now = compare::compare(&a, &b, true, &job).unwrap();
+    let old = now
+        .differences
+        .iter()
+        .find(|d| d.relative == Path::new("changed"))
+        .unwrap()
+        .right
+        .unwrap();
+    let items = [(
+        Expected::File {
+            size: old.size,
+            modified_ms: old.modified_ms,
+        },
+        "changed".into(),
+    )];
+    let elsewhere = t.path().join("vol/a");
+    let bin = compare::Trash {
+        volume: &elsewhere,
+        now_ms: 1,
+        keep_ms: 0,
+    };
+    assert_eq!(
+        compare::sync(&a, &b, &items, &bin, &job, &mut Journal::none()).unwrap(),
+        1
+    );
+    assert_eq!(read(&b.join("changed")), "keep me");
+    assert!(compare::parse_item("-1:0:../x").is_err());
+}
+
+#[test]
+fn a_vanished_item_does_not_stop_the_sync() {
+    use compare::Expected;
+    let t = tempdir().unwrap();
+    let (a, b) = (t.path().join("vol/a"), t.path().join("vol/b"));
+    write(&a.join("kept"), "k");
+    // A file now stands where a folder would have to be made.
+    write(&a.join("folder/inside"), "i");
+    write(&b.join("folder"), "in the way");
+    let items = [
+        (Expected::Missing, "gone".into()),
+        (Expected::Missing, "folder/inside".into()),
+        (Expected::Missing, "kept".into()),
+    ];
+    let volume = t.path().join("vol");
+    let bin = compare::Trash {
+        volume: &volume,
+        now_ms: 1,
+        keep_ms: 0,
+    };
+    let mut journal = Journal::open(&t.path().join("j"), "4").unwrap();
+    let skipped = compare::sync(&a, &b, &items, &bin, &Job::default(), &mut journal).unwrap();
+    assert_eq!(skipped, 2);
+    assert_eq!(read(&b.join("kept")), "k");
+    assert_eq!(read(&b.join("folder")), "in the way");
 }

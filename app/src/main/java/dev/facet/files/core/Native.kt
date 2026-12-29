@@ -49,6 +49,14 @@ object Native {
         sources: Array<String>, dest: String, moving: Boolean, conflict: Int, job: Long, record: String, tag: String,
     ): Long
 
+    /** Two entries per difference (left then right), then `same` and `unreadable` as sizes. */
+    @JvmStatic external fun compare(left: String, right: String, byContent: Boolean, job: Long): ByteArray
+    /** Copies the chosen [items] across; returns how many were left alone. */
+    @JvmStatic external fun sync(
+        items: Array<String>, from: String, to: String, volume: String, now: Long, keep: Long,
+        job: Long, record: String, tag: String,
+    ): Long
+
     @JvmStatic external fun zipEntries(path: String): ByteArray
     @JvmStatic external fun extract(path: String, parent: String, job: Long, record: String, tag: String): String
     @JvmStatic external fun compress(

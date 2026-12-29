@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.facet.files.core.Durable
 import dev.facet.files.core.Native
+import dev.facet.files.storage.Storage
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -262,6 +263,23 @@ object OperationCenter {
         }
     }
 
+    /** Replaced files go to the trash of the volume they are on. */
+    private fun sync(spec: OperationSpec, job: Long, record: String): String {
+        val app = requireNotNull(context)
+        val volume = requireNotNull(
+            Storage.roots(app).map { it.location }
+                .filter { spec.dest == it || spec.dest.startsWith("$it/") }
+                .maxByOrNull { it.length },
+        ) { "The destination storage is not available" }
+        val days = app.getSharedPreferences("facet", Context.MODE_PRIVATE).getInt("trashDays", 30)
+        val skipped = Native.sync(
+            spec.sources.drop(1).toTypedArray(), spec.sources.first(), spec.dest, volume,
+            System.currentTimeMillis(), days * 86_400_000L, job, record, spec.id,
+        )
+        return "Sync finished" +
+            if (skipped > 0) ", $skipped left alone because they changed or could not be moved to Trash" else ""
+    }
+
     private fun execute(spec: OperationSpec, job: Long): String {
         val record = recordFile(spec.id).path
         val sources = spec.sources.toTypedArray()
@@ -278,6 +296,7 @@ object OperationCenter {
             OperationType.COMPRESS -> "Created ${File(Native.compress(sources, spec.dest, job, record, spec.id)).name}"
             OperationType.EXTRACT ->
                 "Extracted to ${File(Native.extract(sources.single(), spec.dest, job, record, spec.id)).name}"
+            OperationType.SYNC -> sync(spec, job, record)
         }
     }
 }

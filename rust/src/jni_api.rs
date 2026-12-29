@@ -20,7 +20,7 @@ use crate::job::Job;
 use crate::journal::Journal;
 use crate::list::{Entry, SortKey};
 use crate::ops::Conflict;
-use crate::{archive, list, names, ops, trash};
+use crate::{archive, compare, list, names, ops, trash};
 
 static JOBS: LazyLock<Mutex<HashMap<i64, Arc<Job>>>> = LazyLock::new(Default::default);
 static NEXT_JOB: AtomicI64 = AtomicI64::new(1);
@@ -421,6 +421,84 @@ native!(
     {
         let targets = paths(env, &targets)?;
         ops::delete(&targets, &job(id))
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_compare(
+        env,
+        left: JString<'l>,
+        right: JString<'l>,
+        by_content: jboolean,
+        id: jlong,
+    ) -> jbyteArray,
+    std::ptr::null_mut(),
+    {
+        let left = path(env, &left)?;
+        let right = path(env, &right)?;
+        let found = compare::compare(&left, &right, by_content != 0, &job(id))?;
+        // Two entries per difference, one per side; then the totals.
+        let mut out = Vec::new();
+        for diff in &found.differences {
+            let relative = names::encode_path(&diff.relative);
+            let kind = (diff.kind as u8).to_string();
+            for side in [diff.left, diff.right] {
+                out.push(Entry {
+                    path: relative.clone(),
+                    name: if side.is_some() {
+                        kind.clone()
+                    } else {
+                        format!("-{kind}")
+                    },
+                    is_dir: side.is_some_and(|s| s.is_dir),
+                    size: side.map_or(0, |s| s.size),
+                    modified_ms: side.map_or(0, |s| s.modified_ms),
+                });
+            }
+        }
+        for total in [found.same, found.unreadable] {
+            out.push(Entry {
+                path: String::new(),
+                name: String::new(),
+                is_dir: false,
+                size: total,
+                modified_ms: 0,
+            });
+        }
+        encode(env, &out)
+    }
+);
+
+native!(
+    Java_dev_facet_files_core_Native_sync(
+        env,
+        items: JObjectArray<'l>,
+        from: JString<'l>,
+        to: JString<'l>,
+        volume: JString<'l>,
+        now: jlong,
+        keep: jlong,
+        id: jlong,
+        record: JString<'l>,
+        tag: JString<'l>,
+    ) -> jlong,
+    0,
+    {
+        let items = strings(env, &items)?
+            .iter()
+            .map(|item| compare::parse_item(item))
+            .collect::<io::Result<Vec<_>>>()?;
+        let from = path(env, &from)?;
+        let to = path(env, &to)?;
+        let volume = path(env, &volume)?;
+        let mut journal = journal(env, &record, &tag)?;
+        let bin = compare::Trash {
+            volume: &volume,
+            now_ms: now,
+            keep_ms: keep,
+        };
+        let skipped = compare::sync(&from, &to, &items, &bin, &job(id), &mut journal)?;
+        Ok(skipped as jlong)
     }
 );
 

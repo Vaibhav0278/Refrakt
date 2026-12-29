@@ -4,11 +4,12 @@ import dev.facet.files.storage.Storage
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class OperationType { COPY, MOVE, DELETE, COMPRESS, EXTRACT }
+enum class OperationType { COPY, MOVE, DELETE, COMPRESS, EXTRACT, SYNC }
 
 /**
  * What the user asked for. [dest] is the folder for copy, move and extract, the
- * archive to create for compress, and empty for delete.
+ * archive to create for compress, and empty for delete. For sync, [sources] is
+ * the source folder followed by the engine's items, and [dest] the other folder.
  */
 data class OperationSpec(
     val id: String,
@@ -24,6 +25,7 @@ data class OperationSpec(
             OperationType.DELETE -> "Delete"
             OperationType.COMPRESS -> "Compress"
             OperationType.EXTRACT -> "Extract"
+            OperationType.SYNC -> "Sync"
         }
 
     val detail: String
@@ -31,6 +33,8 @@ data class OperationSpec(
             val what = sources.singleOrNull()?.let { Storage.label(it) } ?: "${sources.size} items"
             return when (type) {
                 OperationType.DELETE -> what
+                OperationType.SYNC ->
+                    "${sources.size - 1} items from ${Storage.label(sources.first())} to ${Storage.label(dest)}"
                 OperationType.COMPRESS -> "$what into ${Storage.label(dest)}"
                 else -> "$what to ${Storage.label(dest)}"
             }

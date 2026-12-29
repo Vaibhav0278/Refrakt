@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,12 +58,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.facet.files.Clipboard
 import dev.facet.files.FilesViewModel
 import dev.facet.files.Overlay
+import dev.facet.files.Tab
 import dev.facet.files.core.Conflict
 import dev.facet.files.core.Entry
 import dev.facet.files.core.FileKind
@@ -104,7 +107,8 @@ fun FacetApp(model: FilesViewModel) {
             is Overlay.Search -> SearchScreen(model, overlay.root)
             is Overlay.Largest -> LargestScreen(model, overlay.root)
             is Overlay.Archive -> ArchiveScreen(model, overlay.entry)
-            is Overlay.Image -> ImageScreen(model, overlay.entry)
+            is Overlay.Image -> GalleryScreen(model, overlay.images, overlay.start)
+            is Overlay.Compare -> CompareScreen(model, overlay.left, overlay.right)
             is Overlay.Text -> TextScreen(model, overlay)
             is Overlay.Pdf -> PdfScreen(model, overlay.entry)
             Overlay.Settings -> SettingsScreen(model)
@@ -124,6 +128,21 @@ private fun Browser(model: FilesViewModel) {
     val activity = LocalContext.current as? Activity
     val context = LocalContext.current
     val haptics = rememberHaptics()
+    val drag = remember { PaneDrag() }
+    // A drop waiting to be told whether to copy or move.
+    var dropped by remember { mutableStateOf<Pair<Tab, Tab>?>(null) }
+
+    /** Copies or moves what is selected in [from] into the folder [to] shows. */
+    fun send(from: Tab, to: Tab, moving: Boolean) {
+        val paths = from.entries.filter { it.path in from.selection }.map { it.path }
+        if (paths.isEmpty() || to.path == null) return
+        model.clipboard = Clipboard(paths, moving)
+        from.selection = emptySet()
+        model.focus(to)
+        model.checkConflicts { found ->
+            if (found) dialog = BrowserDialog.PasteConflict else model.paste(Conflict.KEEP_BOTH)
+        }
+    }
 
     BackHandler {
         when {
@@ -182,6 +201,10 @@ private fun Browser(model: FilesViewModel) {
                                 buildList<Pair<String, () -> Unit>> {
                                     add("New tab" to model::newTab)
                                     add((if (model.panes.isEmpty()) "Split view" else "Exit split view") to model::toggleSplit)
+                                    val sides = model.panes.mapNotNull { it.path }
+                                    if (sides.size == 2 && sides[0] != sides[1]) {
+                                        add("Compare panes" to { model.overlay = Overlay.Compare(sides[0], sides[1]) })
+                                    }
                                     if (model.tabs.size > 1) add("Close tab" to { model.closeTab(model.current) })
                                     if (path != null) {
                                         add("Home" to model::goHome)
@@ -213,7 +236,7 @@ private fun Browser(model: FilesViewModel) {
                     model.overlay = Overlay.Operations
                 }
                 when {
-                    selecting -> SelectionBar(model) { dialog = it }
+                    selecting -> SelectionBar(model, ::send) { dialog = it }
                     clip != null && path != null -> PasteBar(model, clip) { dialog = BrowserDialog.PasteConflict }
                 }
             }
@@ -229,23 +252,58 @@ private fun Browser(model: FilesViewModel) {
             }
         },
     ) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-            val panes = model.panes
-            when {
-                panes.isEmpty() -> key(tab.id) { Pane(model, tab, Modifier.fillMaxSize()) }
-                // Side by side when wide, one above the other on an upright phone.
-                maxWidth > maxHeight -> Row(Modifier.fillMaxSize()) {
-                    key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxHeight()) }
-                    VerticalDivider()
-                    key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxHeight()) }
-                }
-                else -> Column(Modifier.fillMaxSize()) {
-                    key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxWidth()) }
-                    HorizontalDivider(thickness = 3.dp)
-                    key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxWidth()) }
+        val dragging = if (model.panes.isEmpty()) null else drag
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .onGloballyPositioned(drag::originAt)
+                .then(
+                    if (dragging == null) Modifier
+                    else drag.modifier({ from, to -> if (to.path != null && to.path != from.path) dropped = from to to }) {
+                        model.panes
+                    },
+                ),
+        ) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val panes = model.panes
+                when {
+                    panes.isEmpty() -> key(tab.id) { Pane(model, tab, Modifier.fillMaxSize()) }
+                    // Side by side when wide, one above the other on an upright phone.
+                    maxWidth > maxHeight -> Row(Modifier.fillMaxSize()) {
+                        key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxHeight(), drag) }
+                        VerticalDivider()
+                        key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxHeight(), drag) }
+                    }
+                    else -> Column(Modifier.fillMaxSize()) {
+                        key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxWidth(), drag) }
+                        HorizontalDivider(thickness = 3.dp)
+                        key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxWidth(), drag) }
+                    }
                 }
             }
+            if (dragging != null) DragLabel(drag, model.panes)
         }
+    }
+
+    dropped?.let { (from, to) ->
+        fun choose(moving: Boolean) {
+            haptics.tap()
+            dropped = null
+            send(from, to, moving)
+        }
+        AlertDialog(
+            onDismissRequest = { dropped = null },
+            title = { Text("${from.selection.size} selected") },
+            text = { Text("Into ${to.path?.let { folderTitle(model, it) }}") },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { choose(false) }) { Text("Copy") }
+                    TextButton(onClick = { choose(true) }) { Text("Move") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { dropped = null }) { Text("Cancel") } },
+        )
     }
 
     dialog?.let { BrowserDialogs(model, it) { dialog = null } }
@@ -260,7 +318,12 @@ fun openEntry(model: FilesViewModel, context: android.content.Context, entry: En
             model.overlay = null
             model.open(entry.path)
         }
-        FileKind.IMAGE -> model.overlay = Overlay.Image(entry)
+        FileKind.IMAGE -> {
+            // Swipe through the folder's pictures; from search results, just this one.
+            val folder = model.tab.entries.filter { it.kind == FileKind.IMAGE }
+            val at = folder.indexOfFirst { it.path == entry.path }
+            model.overlay = if (at >= 0) Overlay.Image(folder, at) else Overlay.Image(listOf(entry), 0)
+        }
         FileKind.TEXT -> model.openText(entry)
         FileKind.ARCHIVE -> model.overlay = Overlay.Archive(entry)
         FileKind.PDF -> model.overlay = Overlay.Pdf(entry)
@@ -269,7 +332,11 @@ fun openEntry(model: FilesViewModel, context: android.content.Context, entry: En
 }
 
 @Composable
-private fun SelectionBar(model: FilesViewModel, show: (BrowserDialog) -> Unit) {
+private fun SelectionBar(
+    model: FilesViewModel,
+    send: (from: Tab, to: Tab, moving: Boolean) -> Unit,
+    show: (BrowserDialog) -> Unit,
+) {
     val tab = model.tab
     val context = LocalContext.current
     val selected = tab.entries.filter { it.path in tab.selection }
@@ -292,15 +359,8 @@ private fun SelectionBar(model: FilesViewModel, show: (BrowserDialog) -> Unit) {
                 buildList<Pair<String, () -> Unit>> {
                     val other = model.panes.firstOrNull { it !== tab }
                     if (other?.path != null) {
-                        fun send(moving: Boolean) {
-                            take(moving)
-                            model.focus(other)
-                            model.checkConflicts { found ->
-                                if (found) show(BrowserDialog.PasteConflict) else model.paste(Conflict.KEEP_BOTH)
-                            }
-                        }
-                        add("Copy to other pane" to { send(false) })
-                        add("Move to other pane" to { send(true) })
+                        add("Copy to other pane" to { send(tab, other, false) })
+                        add("Move to other pane" to { send(tab, other, true) })
                     }
                     selected.singleOrNull()?.let { one ->
                         add("Properties" to { show(BrowserDialog.Properties(one)) })
@@ -351,12 +411,12 @@ private fun SortMenu(model: FilesViewModel) {
         ActionIcon(Icons.AutoMirrored.Rounded.Sort, "Sort") { open = true }
         DropdownMenu(open, onDismissRequest = { open = false }) {
             SortKey.entries.forEach { key ->
-                val arrow = if (key != model.sortKey) "" else if (model.ascending) "  ↑" else "  ↓"
+                val arrow = if (key != model.tab.sortKey) "" else if (model.tab.ascending) "  ↑" else "  ↓"
                 DropdownMenuItem(
                     text = { Text(key.label + arrow) },
                     onClick = {
                         haptics.tap()
-                        model.setSort(key, if (key == model.sortKey) !model.ascending else true)
+                        model.setSort(key, if (key == model.tab.sortKey) !model.tab.ascending else true)
                         open = false
                     },
                 )
