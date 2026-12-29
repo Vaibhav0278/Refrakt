@@ -24,8 +24,8 @@ the code is written from scratch (Prism is GPLv3 and none of it is used here).
 - Settings: theme, icon size, folder color wheel, vibration
 
 ## Not included (yet)
-Built-in audio and video players (files open in other apps), syntax highlighting,
-an app/APK manager and a trash bin. Android 15+ allows about six hours a day of
+Built-in audio and video players (files open in other apps) and an app/APK
+manager. Android 15+ allows about six hours a day of
 background work of this kind; after that, operations wait to be resumed.
 
 ## Build
