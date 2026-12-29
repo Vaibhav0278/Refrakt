@@ -250,7 +250,7 @@ private fun describeImage(entry: Entry): List<Pair<String, String>> {
             add("Taken", ExifInterface.TAG_DATETIME_ORIGINAL)
             add("Camera maker", ExifInterface.TAG_MAKE)
             add("Camera", ExifInterface.TAG_MODEL)
-            add("Lens", ExifInterface.TAG_LENS_MODEL)
+            add("Lens", "LensModel")
             add("Exposure", ExifInterface.TAG_EXPOSURE_TIME) { value ->
                 val time = value.toDoubleOrNull()
                 if (time != null && time > 0 && time < 1) "1/${Math.round(1 / time)} s" else "$value s"

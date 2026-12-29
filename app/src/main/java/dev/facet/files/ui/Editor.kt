@@ -125,7 +125,7 @@ private fun matches(text: String, query: String, ignoreCase: Boolean): List<Int>
 private class Document(text: String) {
     var before by mutableStateOf("")
     var after by mutableStateOf("")
-    var field by mutableStateOf(TextFieldValue())
+    var input by mutableStateOf(TextFieldValue())
     /** Raised when the cursor should be scrolled into view. */
     var reveal by mutableIntStateOf(0)
 
@@ -133,14 +133,14 @@ private class Document(text: String) {
         open(text, 0)
     }
 
-    val text: String get() = before + field.text + after
+    val text: String get() = before + input.text + after
 
     fun open(full: String, start: Int, select: TextRange = TextRange.Zero) {
         val end = sectionEnd(full, start)
         before = full.substring(0, start)
         after = full.substring(end)
         val length = end - start
-        field = TextFieldValue(
+        input = TextFieldValue(
             full.substring(start, end),
             TextRange((select.start).coerceIn(0, length), (select.end).coerceIn(0, length)),
         )
@@ -150,8 +150,8 @@ private class Document(text: String) {
     fun select(start: Int, length: Int) {
         val full = text
         val local = start - before.length
-        if (local >= 0 && local + length <= field.text.length) {
-            field = field.copy(selection = TextRange(local, local + length))
+        if (local >= 0 && local + length <= input.text.length) {
+            input = input.copy(selection = TextRange(local, local + length))
         } else {
             val from = sectionAround(full, start)
             open(full, from, TextRange(start - from, start - from + length))
@@ -287,7 +287,7 @@ private fun SectionBar(document: Document) {
             val full = document.text
             document.open(full, sectionBefore(full, document.before.length))
         }, enabled = document.before.isNotEmpty()) { Text("Earlier") }
-        Text("Lines $first–${first + document.field.text.count { it == '\n' }}", style = MaterialTheme.typography.labelMedium)
+        Text("Lines $first–${first + document.input.text.count { it == '\n' }}", style = MaterialTheme.typography.labelMedium)
         TextButton(onClick = {
             haptics.tap()
             val full = document.text
@@ -306,8 +306,8 @@ private fun FindBar(document: Document, changed: () -> Unit, close: () -> Unit) 
     var matchCase by remember { mutableStateOf(false) }
     val full = document.text
     val found = remember(full, query, matchCase) { matches(full, query, !matchCase) }
-    val cursor = document.before.length + document.field.selection.min
-    val selected = found.binarySearch(cursor).takeIf { it >= 0 && document.field.selection.length == query.length }
+    val cursor = document.before.length + document.input.selection.min
+    val selected = found.binarySearch(cursor).takeIf { it >= 0 && document.input.selection.length == query.length }
 
     fun go(forward: Boolean) {
         if (found.isEmpty()) return
@@ -379,10 +379,10 @@ private fun CodeField(document: Document, extension: String, changed: () -> Unit
     val down = rememberScrollState()
     val across = rememberScrollState()
     val wrap = remember(document.before, document.after) {
-        document.field.text.lineSequence().any { it.length > LONG_LINE }
+        document.input.text.lineSequence().any { it.length > LONG_LINE }
     }
     val firstLine = remember(document.before) { document.before.count { it == '\n' } + 1 }
-    val digits = (firstLine + document.field.text.count { it == '\n' }).toString().length.coerceAtLeast(2)
+    val digits = (firstLine + document.input.text.count { it == '\n' }).toString().length.coerceAtLeast(2)
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE; textAlign = Paint.Align.RIGHT } }
     paint.textSize = with(density) { 12.sp.toPx() }
     paint.color = colors.outline.toArgb()
@@ -396,8 +396,8 @@ private fun CodeField(document: Document, extension: String, changed: () -> Unit
         // Brings the selection on screen after find, replace or a change of section.
         LaunchedEffect(document.reveal, layout) {
             val result = layout ?: return@LaunchedEffect
-            if (document.reveal == 0 || result.layoutInput.text.length != document.field.text.length) return@LaunchedEffect
-            val rect = result.getCursorRect(document.field.selection.min)
+            if (document.reveal == 0 || result.layoutInput.text.length != document.input.text.length) return@LaunchedEffect
+            val rect = result.getCursorRect(document.input.selection.min)
             down.scrollTo((rect.top - visibleHeight / 3f).toInt().coerceAtLeast(0))
             across.scrollTo((rect.left - visibleWidth / 2f).toInt().coerceAtLeast(0))
             document.reveal = 0
@@ -437,10 +437,10 @@ private fun CodeField(document: Document, extension: String, changed: () -> Unit
                     .then(if (wrap) Modifier else Modifier.horizontalScroll(across)),
             ) {
                 BasicTextField(
-                    document.field,
+                    document.input,
                     { value ->
-                        val edited = value.text != document.field.text
-                        document.field = value
+                        val edited = value.text != document.input.text
+                        document.input = value
                         if (edited) {
                             changed()
                             // A large paste is split up again.
