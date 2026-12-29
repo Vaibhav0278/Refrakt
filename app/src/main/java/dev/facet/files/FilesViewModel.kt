@@ -13,22 +13,29 @@ import androidx.lifecycle.viewModelScope
 import dev.facet.files.core.Conflict
 import dev.facet.files.core.Entry
 import dev.facet.files.core.SortKey
+import dev.facet.files.core.TextEncoding
+import dev.facet.files.core.TextFormat
+import dev.facet.files.core.decodeText
+import dev.facet.files.core.encodeText
 import dev.facet.files.ops.OperationCenter
 import dev.facet.files.ops.OperationType
 import dev.facet.files.storage.Capability
 import dev.facet.files.storage.Storage
 import dev.facet.files.storage.TrashedItem
 import java.io.Closeable
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** A browser tab. A null [path] shows the home screen. */
-class Tab(val id: Int) {
+class Tab(val id: Int, sort: SortKey, ascendingSort: Boolean) {
+    /** Each tab, and so each pane, sorts on its own. */
+    var sortKey by mutableStateOf(sort)
+    var ascending by mutableStateOf(ascendingSort)
     var path by mutableStateOf<String?>(null)
     var entries by mutableStateOf<List<Entry>>(emptyList())
     var loading by mutableStateOf(false)
@@ -54,11 +61,15 @@ sealed interface Overlay {
     data class Search(val root: String) : Overlay
     data class Largest(val root: String) : Overlay
     data class Archive(val entry: Entry) : Overlay
-    data class Image(val entry: Entry) : Overlay
-    data class Text(val entry: Entry, val original: String) : Overlay
+    data class Image(val images: List<Entry>, val start: Int) : Overlay
+    /** [revision] changes each time the file is read again. */
+    data class Text(
+        val entry: Entry, val original: String, val format: TextFormat, val notice: String?, val revision: Int,
+    ) : Overlay
+    data class Compare(val left: String, val right: String) : Overlay
 }
 
-private const val MAX_TEXT_BYTES = 512 * 1024
+private const val MAX_TEXT_BYTES = 1024 * 1024
 private const val DAY_MILLIS = 86_400_000L
 
 class FilesViewModel(app: Application) : AndroidViewModel(app) {
@@ -69,17 +80,18 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("facet", Context.MODE_PRIVATE)
     private var nextTab = 1
 
-    val tabs = mutableStateListOf(Tab(0))
+    /** How a new tab starts: whatever was chosen last. */
+    private var defaultSort = SortKey.entries[prefs.getInt("sort", 0).coerceIn(SortKey.entries.indices)]
+    private var defaultAscending = prefs.getBoolean("ascending", true)
+    private var textRevision = 0
+
+    val tabs = mutableStateListOf(newBlankTab(0))
     var current by mutableStateOf(0)
     val tab: Tab get() = tabs[current.coerceIn(tabs.indices)]
     /** The two tabs on screen in split view, in screen order; empty otherwise. */
     var panes by mutableStateOf<List<Tab>>(emptyList())
         private set
 
-    var sortKey by mutableStateOf(SortKey.entries[prefs.getInt("sort", 0).coerceIn(SortKey.entries.indices)])
-        private set
-    var ascending by mutableStateOf(prefs.getBoolean("ascending", true))
-        private set
     var showHidden by mutableStateOf(prefs.getBoolean("hidden", false))
         private set
     var grid by mutableStateOf(prefs.getBoolean("grid", false))
@@ -107,6 +119,8 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     var volumes by mutableStateOf(Storage.roots(app))
         private set
+
+    private fun newBlankTab(id: Int) = Tab(id, defaultSort, defaultAscending)
 
     fun isRoot(path: String) = volumes.any { it.location == path }
 
@@ -300,7 +314,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val first = tab
-        val second = tabs.firstOrNull { it !== first } ?: Tab(nextTab++).also {
+        val second = tabs.firstOrNull { it !== first } ?: Tab(nextTab++, first.sortKey, first.ascending).also {
             it.path = first.path
             tabs.add(it)
             load(it)
@@ -309,7 +323,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun newTab() {
-        tabs.add(Tab(nextTab++))
+        tabs.add(newBlankTab(nextTab++))
         selectTab(tabs.lastIndex)
     }
 
@@ -338,7 +352,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         val hidden = showHidden || tab.highlight?.let { Storage.name(it).startsWith(".") } == true
         tab.loader = viewModelScope.launch {
             try {
-                val found = Storage.of(path).list(path, sortKey, ascending, hidden)
+                val found = Storage.of(path).list(path, tab.sortKey, tab.ascending, hidden)
                 tab.entries = found
                 tab.selection = tab.selection.intersect(found.mapTo(HashSet()) { it.path })
                 tab.error = null
@@ -361,10 +375,34 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     // Preferences
 
     fun setSort(key: SortKey, asc: Boolean) {
-        sortKey = key
-        ascending = asc
+        val target = tab
+        target.sortKey = key
+        target.ascending = asc
+        defaultSort = key
+        defaultAscending = asc
         prefs.edit().putInt("sort", key.ordinal).putBoolean("ascending", asc).apply()
-        refresh()
+        load(target)
+    }
+
+    // Folder sync
+
+    /** [items] are in the engine's form; see compare.rs. */
+    fun sync(from: String, to: String, items: List<String>) {
+        if (items.isEmpty() || !canOperate(listOf(from, to))) return
+        overlay = null
+        OperationCenter.enqueue(OperationType.SYNC, listOf(from) + items, to)
+    }
+
+    // PDF bookmarks
+
+    fun pdfMarks(path: String): Set<Int> =
+        prefs.getStringSet("pdfMarks:$path", emptySet())!!.mapNotNullTo(HashSet()) { it.toIntOrNull() }
+
+    fun savePdfMarks(path: String, pages: Set<Int>) {
+        prefs.edit().apply {
+            if (pages.isEmpty()) remove("pdfMarks:$path")
+            else putStringSet("pdfMarks:$path", pages.mapTo(HashSet()) { it.toString() })
+        }.apply()
     }
 
     fun toggleHidden() {
@@ -505,35 +543,32 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     // Text editor
 
-    fun openText(entry: Entry) {
+    /** A null [encoding] works it out from the file. */
+    fun openText(entry: Entry, encoding: TextEncoding? = null) {
         viewModelScope.launch {
             try {
                 val bytes = Storage.of(entry.path).read(entry.path, MAX_TEXT_BYTES)
-                // Strict decoding: saving lossy text would corrupt the file.
-                val text = Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes))
-                    .toString()
-                editorText = text
-                overlay = Overlay.Text(entry, text)
+                val read = withContext(Dispatchers.Default) { decodeText(bytes, encoding) }
+                editorText = read.text
+                overlay = Overlay.Text(entry, read.text, read.format, read.notice, ++textRevision)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: java.nio.charset.CharacterCodingException) {
-                message = "Not a UTF-8 text file"
             } catch (e: Exception) {
                 message = e.message
             }
         }
     }
 
-    fun saveText() {
+    /** A non-null [encoding] is "Save as": the same file, written differently. */
+    fun saveText(encoding: TextEncoding? = null) {
         val editor = overlay as? Overlay.Text ?: return
         val text = editorText
+        val format = if (encoding == null) editor.format else editor.format.copy(encoding = encoding)
         viewModelScope.launch {
             try {
-                Storage.of(editor.entry.path).write(editor.entry.path, text.toByteArray())
-                if (overlay == editor) overlay = editor.copy(original = text)
+                val bytes = withContext(Dispatchers.Default) { encodeText(text, format) }
+                Storage.of(editor.entry.path).write(editor.entry.path, bytes)
+                if (overlay == editor) overlay = editor.copy(original = text, format = format, notice = null)
                 message = "Saved"
                 outcome = true
                 refresh()

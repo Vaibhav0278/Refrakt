@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.facet.files.FilesViewModel
@@ -37,7 +38,7 @@ import dev.facet.files.storage.Storage
 
 /** One tab's contents. In split view two of these are on screen. */
 @Composable
-fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
+fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier, drag: PaneDrag? = null) {
     val context = LocalContext.current
     val haptics = rememberHaptics()
     val path = tab.path
@@ -58,6 +59,7 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
     Column(
         modifier
             .then(outline)
+            .onGloballyPositioned { drag?.place(tab, it) }
             // Touching a pane makes it the one the toolbar acts on, before the touch is handled.
             .pointerInput(tab) {
                 awaitEachGesture {
@@ -102,7 +104,13 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
                     onLongClick = {
                         haptics.select()
                         tab.highlight = null
-                        toggle(tab, it)
+                        if (drag == null) {
+                            toggle(tab, it)
+                        } else {
+                            // In split view, holding only adds, so that what is held can be dragged.
+                            tab.selection = tab.selection + it.path
+                            drag.armed = tab
+                        }
                     },
                 )
                 val empty = tab.error ?: "This folder is empty".takeIf { tab.entries.isEmpty() && !tab.loading }
