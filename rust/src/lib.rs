@@ -2,6 +2,7 @@
 //! lives here; `jni_api` is the only part that knows about Android/Java.
 
 pub mod archive;
+pub mod compare;
 pub mod durable;
 pub mod job;
 pub mod journal;
