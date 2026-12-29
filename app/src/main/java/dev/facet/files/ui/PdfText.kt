@@ -4,6 +4,7 @@ import android.content.Context
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
@@ -123,12 +124,14 @@ class PdfText(private val context: Context, private val path: String) : Closeabl
         // Track actual outline nodes, not only headings with valid destinations:
         // malformed entries can form sibling or child cycles without adding results.
         val visited = java.util.Collections.newSetFromMap(
-            java.util.IdentityHashMap<PDOutlineNode, Boolean>()
+            java.util.IdentityHashMap<COSDictionary, Boolean>()
         )
         fun walk(node: PDOutlineNode, depth: Int) {
             var item = node.firstChild
-            while (item != null && depth < 12 && visited.size < 20_000) {
-                if (!visited.add(item)) break
+            while (item != null && found.size < 2000 && depth < 12 && visited.size < 20_000) {
+                // PDFBox may create a new PDOutlineItem wrapper on each access.
+                // The underlying COS dictionary is the stable node identity.
+                if (!visited.add(item.cosObject)) break
                 val page = runCatching { item.findDestinationPage(pdf)?.let { pdf.pages.indexOf(it) } }.getOrNull()
                 if (page != null && page >= 0) found.add(Heading(item.title.orEmpty(), page, depth))
                 walk(item, depth + 1)
