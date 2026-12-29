@@ -852,3 +852,30 @@ fn compare_then_sync_copies_safely() {
     assert_eq!(read(&b.join("changed")), "keep me");
     assert!(compare::parse_item("-1:0:../x").is_err());
 }
+
+#[test]
+fn a_vanished_item_does_not_stop_the_sync() {
+    use compare::Expected;
+    let t = tempdir().unwrap();
+    let (a, b) = (t.path().join("vol/a"), t.path().join("vol/b"));
+    write(&a.join("kept"), "k");
+    // A file now stands where a folder would have to be made.
+    write(&a.join("folder/inside"), "i");
+    write(&b.join("folder"), "in the way");
+    let items = [
+        (Expected::Missing, "gone".into()),
+        (Expected::Missing, "folder/inside".into()),
+        (Expected::Missing, "kept".into()),
+    ];
+    let volume = t.path().join("vol");
+    let bin = compare::Trash {
+        volume: &volume,
+        now_ms: 1,
+        keep_ms: 0,
+    };
+    let mut journal = Journal::open(&t.path().join("j"), "4").unwrap();
+    let skipped = compare::sync(&a, &b, &items, &bin, &Job::default(), &mut journal).unwrap();
+    assert_eq!(skipped, 2);
+    assert_eq!(read(&b.join("kept")), "k");
+    assert_eq!(read(&b.join("folder")), "in the way");
+}

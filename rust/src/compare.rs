@@ -86,6 +86,30 @@ fn children(folder: &Path) -> io::Result<BTreeMap<OsString, Side>> {
     Ok(found)
 }
 
+/// Where the filesystem ignores case, `a.txt` and `A.txt` are one item, so
+/// the right side's entry is filed under the left side's spelling.
+fn pair_spellings(left: &Path, ls: &BTreeMap<OsString, Side>, rs: &mut BTreeMap<OsString, Side>) {
+    let strays: Vec<OsString> = rs
+        .keys()
+        .filter(|n| !ls.contains_key(*n))
+        .cloned()
+        .collect();
+    for name in strays {
+        // Only if the other side answers to this spelling too.
+        if fs::symlink_metadata(left.join(&name)).is_err() {
+            continue;
+        }
+        let folded = name.to_string_lossy().to_lowercase();
+        let other = ls
+            .keys()
+            .find(|l| !rs.contains_key(*l) && l.to_string_lossy().to_lowercase() == folded);
+        if let (Some(other), Some(side)) = (other, rs.get(&name).copied()) {
+            rs.remove(&name);
+            rs.insert(other.clone(), side);
+        }
+    }
+}
+
 fn equal_files(a: &Path, b: &Path, job: &Job) -> io::Result<bool> {
     let (mut x, mut y) = (File::open(a)?, File::open(b)?);
     let (mut left, mut right) = (vec![0u8; 128 * 1024], vec![0u8; 128 * 1024]);
@@ -136,6 +160,9 @@ pub fn compare(left: &Path, right: &Path, by_content: bool, job: &Job) -> io::Re
                 continue;
             }
         };
+        if has_left && has_right {
+            pair_spellings(&left.join(&folder), &ls, &mut rs);
+        }
         let mut all: Vec<OsString> = ls.keys().chain(rs.keys()).cloned().collect();
         all.sort();
         all.dedup();
@@ -281,17 +308,35 @@ pub fn sync(
             skipped += 1;
             continue;
         }
+        // One item that can no longer be done must not stop the rest.
         if *expected == Expected::Folder {
-            fs::create_dir_all(&target)?;
+            if fs::create_dir_all(&target).is_err() {
+                skipped += 1;
+                continue;
+            }
             dirty.add(&target);
             job.item_done();
             continue;
         }
-        fs::create_dir_all(parent)?;
+        let meta = match fs::symlink_metadata(&source) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => {
+                skipped += 1;
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                skipped += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if fs::create_dir_all(parent).is_err() {
+            skipped += 1;
+            continue;
+        }
         for made in parent.ancestors().take_while(|p| *p != existing) {
             dirty.add(made);
         }
-        let meta = fs::symlink_metadata(&source)?;
         let current = fs::symlink_metadata(&target).ok();
         let as_seen = match (expected, &current) {
             // A file that has gone is safe to write: there is nothing to lose.
@@ -304,7 +349,8 @@ pub fn sync(
         };
         if !as_seen {
             // Already copied by a run that stopped before recording it?
-            if current.is_some_and(|m| m.is_file()) && equal_files(&source, &target, job)? {
+            if current.as_ref().is_some_and(|m| m.is_file()) && equal_files(&source, &target, job)?
+            {
                 dirty.add(&target);
                 job.item_done();
             } else {
@@ -326,6 +372,14 @@ pub fn sync(
             || {
                 // Only once the new file is complete does the old one move.
                 if replacing {
+                    // It may have been saved again while the copy was made.
+                    let unchanged = fs::symlink_metadata(&target).map_or(true, |now| {
+                        current.as_ref().is_some_and(|was| side(was) == side(&now))
+                    });
+                    if !unchanged {
+                        kept = true;
+                        return Err(io::Error::other("The destination changed"));
+                    }
                     let moved = trash::trash(bin.volume, &target, bin.now_ms, bin.keep_ms);
                     kept = moved.is_err();
                     moved?;
@@ -341,6 +395,7 @@ pub fn sync(
             }
             Ok(None) => skipped += 1,
             Err(_) if kept => skipped += 1,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !source.exists() => skipped += 1,
             Err(e) => return Err(e),
         }
     }

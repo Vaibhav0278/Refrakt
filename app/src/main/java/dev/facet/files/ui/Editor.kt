@@ -86,6 +86,10 @@ private fun sectionEnd(text: String, start: Int): Int {
     return if (text[i - 1].isHighSurrogate()) i - 1 else i
 }
 
+/** A section must not start between the two halves of an emoji. */
+private fun wholeCharacter(text: String, at: Int) =
+    if (at > 0 && at < text.length && text[at].isLowSurrogate()) at - 1 else at
+
 /** Where the section before the one at [start] begins. */
 private fun sectionBefore(text: String, start: Int): Int {
     var lines = 0
@@ -96,7 +100,7 @@ private fun sectionBefore(text: String, start: Int): Int {
     }
     if (i <= 0) return 0
     val newline = text.indexOf('\n', i)
-    return if (newline in i until start - 1) newline + 1 else i
+    return if (newline in i until start - 1) newline + 1 else wholeCharacter(text, i)
 }
 
 /** A section start that shows [offset] with a little before it. */
@@ -107,7 +111,7 @@ private fun sectionAround(text: String, offset: Int): Int {
         if (text[i - 1] == '\n' && ++lines == 100) break
         i--
     }
-    return i
+    return wholeCharacter(text, i)
 }
 
 private fun matches(text: String, query: String, ignoreCase: Boolean): List<Int> {
@@ -153,10 +157,20 @@ private class Document(text: String) {
         if (local >= 0 && local + length <= input.text.length) {
             input = input.copy(selection = TextRange(local, local + length))
         } else {
-            val from = sectionAround(full, start)
-            open(full, from, TextRange(start - from, start - from + length))
+            moveTo(full, start, length)
         }
         reveal++
+    }
+
+    /** Opens a section that really does hold the range, with it selected. */
+    fun moveTo(full: String, start: Int, length: Int) {
+        var from = sectionAround(full, start)
+        // A very long line can end the section before it gets to the range.
+        if (sectionEnd(full, from) < start + length) {
+            val line = if (start == 0) 0 else full.lastIndexOf('\n', start - 1) + 1
+            from = if (sectionEnd(full, line) >= start + length) line else wholeCharacter(full, start)
+        }
+        open(full, from, TextRange(start - from, start - from + length))
     }
 }
 
@@ -378,7 +392,7 @@ private fun CodeField(document: Document, extension: String, changed: () -> Unit
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val down = rememberScrollState()
     val across = rememberScrollState()
-    val wrap = remember(document.before, document.after) {
+    val wrap = remember(document.input.text) {
         document.input.text.lineSequence().any { it.length > LONG_LINE }
     }
     val firstLine = remember(document.before) { document.before.count { it == '\n' } + 1 }
@@ -446,9 +460,8 @@ private fun CodeField(document: Document, extension: String, changed: () -> Unit
                             // A large paste is split up again.
                             if (value.text.length > SECTION_CHARS * 2) {
                                 val at = document.before.length + value.selection.min
-                                val full = document.text
-                                document.open(full, sectionAround(full, at))
-                                document.select(at, 0)
+                                document.moveTo(document.text, at, 0)
+                                document.reveal++
                             }
                         }
                     },

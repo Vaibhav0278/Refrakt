@@ -39,6 +39,20 @@ private fun markOf(charset: String): ByteArray = when (charset) {
     else -> ByteArray(0)
 }
 
+/** Mostly Latin text in UTF-16 has a zero in every other byte. */
+private fun guessUtf16(bytes: ByteArray): TextEncoding? {
+    if (bytes.size < 2 || bytes.size % 2 != 0) return null
+    var even = 0
+    var odd = 0
+    for (i in bytes.indices) if (bytes[i] == 0.toByte()) if (i % 2 == 0) even++ else odd++
+    val half = bytes.size / 2
+    return when {
+        odd > half / 2 && even == 0 -> TextEncoding("UTF-16 LE", "UTF-16LE")
+        even > half / 2 && odd == 0 -> TextEncoding("UTF-16 BE", "UTF-16BE")
+        else -> null
+    }
+}
+
 private fun ByteArray.startsWithMark(mark: ByteArray) =
     mark.isNotEmpty() && size >= mark.size && mark.indices.all { this[it] == mark[it] }
 
@@ -55,8 +69,8 @@ private fun strict(bytes: ByteArray, from: Int, charset: String): String? = try 
 
 fun decodeText(bytes: ByteArray, chosen: TextEncoding?): DecodedText {
     var notice: String? = null
-    val encoding: TextEncoding
-    val raw: String
+    var encoding: TextEncoding
+    var raw: String
     if (chosen != null) {
         val mark = markOf(chosen.charset)
         val marked = bytes.startsWithMark(mark)
@@ -83,7 +97,14 @@ fun decodeText(bytes: ByteArray, chosen: TextEncoding?): DecodedText {
             raw = requireNotNull(strict(bytes, 0, "ISO-8859-1"))
             notice = "Not UTF-8, so opened as ISO-8859-1. Use \"Reopen with encoding\" if letters look wrong."
         }
-        require('\u0000' !in raw) { "This does not look like a text file" }
+        if ('\u0000' in raw) {
+            val wide = guessUtf16(bytes)
+            val text = wide?.let { strict(bytes, 0, it.charset) }
+            require(wide != null && text != null && '\u0000' !in text) { "This does not look like a text file" }
+            encoding = wide
+            raw = text
+            notice = null
+        }
     }
     // Only a file that uses Windows line endings throughout is converted.
     val pairs = Regex("\r\n").findAll(raw).count()
