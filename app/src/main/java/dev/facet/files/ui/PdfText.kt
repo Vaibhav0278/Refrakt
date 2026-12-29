@@ -120,11 +120,16 @@ class PdfText(private val context: Context, private val path: String) : Closeabl
     fun outline(): List<Heading> {
         val pdf = open()
         val found = ArrayList<Heading>()
+        // Track actual outline nodes, not only headings with valid destinations:
+        // malformed entries can form sibling or child cycles without adding results.
+        val visited = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<PDOutlineNode, Boolean>()
+        )
         fun walk(node: PDOutlineNode, depth: Int) {
             var item = node.firstChild
-            // A damaged file can link its outline into a loop.
-            while (item != null && found.size < 2000 && depth < 12) {
-                val page = runCatching { item?.findDestinationPage(pdf)?.let { pdf.pages.indexOf(it) } }.getOrNull()
+            while (item != null && depth < 12 && visited.size < 20_000) {
+                if (!visited.add(item)) break
+                val page = runCatching { item.findDestinationPage(pdf)?.let { pdf.pages.indexOf(it) } }.getOrNull()
                 if (page != null && page >= 0) found.add(Heading(item.title.orEmpty(), page, depth))
                 walk(item, depth + 1)
                 item = item.nextSibling
