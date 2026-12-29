@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 /// Syncs a folder. Volumes that do not offer this are let through; a real
 /// write failure is reported.
 pub fn sync_dir(folder: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if fault::FAIL_SYNC.with_borrow(|f| f.as_deref() == Some(folder)) {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
     let result = File::open(folder).and_then(|f| f.sync_all());
     match result {
         Err(e)
@@ -21,6 +25,20 @@ pub fn sync_dir(folder: &Path) -> io::Result<()> {
             Ok(())
         }
         other => other,
+    }
+}
+
+/// Failures that tests can switch on, per thread.
+#[cfg(test)]
+pub(crate) mod fault {
+    use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
+
+    thread_local! {
+        /// Syncing this folder fails.
+        pub static FAIL_SYNC: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        /// Moves copy and remove, as they would between volumes.
+        pub static CROSS_VOLUME: Cell<bool> = const { Cell::new(false) };
     }
 }
 

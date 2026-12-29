@@ -343,6 +343,8 @@ impl Transfer<'_> {
         let same_volume = target
             .parent()
             .is_some_and(|p| fs::metadata(p).is_ok_and(|m| m.dev() == meta.dev()));
+        #[cfg(test)]
+        let same_volume = same_volume && !durable::fault::CROSS_VOLUME.get();
         if self.moving && same_volume && !(meta.is_dir() && exists(&target)) {
             self.journal.leaving(key)?;
             if fs::rename(src, &target).is_ok() {
@@ -512,4 +514,67 @@ pub(crate) fn copy_file(
         let _ = fs::remove_file(&staging);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::durable::fault::{CROSS_VOLUME, FAIL_SYNC};
+
+    /// Moves `from/item` while syncing `from` fails, then retries.
+    fn move_with_failing_source_sync(is_dir: bool) {
+        let t = tempfile::tempdir().unwrap();
+        let (from, to) = (t.path().join("from"), t.path().join("to"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        let src = from.join("item");
+        let file = if is_dir {
+            fs::create_dir(&src).unwrap();
+            src.join("a")
+        } else {
+            src.clone()
+        };
+        fs::write(&file, "data").unwrap();
+        let moved = to.join(file.strip_prefix(&from).unwrap());
+        let run = || {
+            let mut journal = Journal::open(&t.path().join("record"), "1").unwrap();
+            let result = transfer(
+                std::slice::from_ref(&src),
+                &to,
+                true,
+                Conflict::KeepBoth,
+                &Job::default(),
+                &mut journal,
+            );
+            (result, journal.is_done(src.as_os_str()))
+        };
+
+        CROSS_VOLUME.set(true);
+        FAIL_SYNC.set(Some(from.clone()));
+        // The retry has to attempt the sync again, not just assume it.
+        for _ in 0..2 {
+            let (result, done) = run();
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            assert!(!done);
+            assert!(!exists(&src));
+            assert_eq!(fs::read(&moved).unwrap(), b"data");
+        }
+
+        FAIL_SYNC.set(None);
+        let (result, done) = run();
+        assert_eq!(result.unwrap(), 0);
+        assert!(done);
+        assert_eq!(fs::read(&moved).unwrap(), b"data");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn file_move_is_not_finished_until_the_source_is_synced() {
+        move_with_failing_source_sync(false);
+    }
+
+    #[test]
+    fn folder_move_is_not_finished_until_the_source_is_synced() {
+        move_with_failing_source_sync(true);
+    }
 }
