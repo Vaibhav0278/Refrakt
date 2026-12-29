@@ -14,7 +14,12 @@ the code is written from scratch (Prism is GPLv3 and none of it is used here).
 - Copy, move, delete and zip run in a queue with a progress notification, pause and resume;
   interrupted work can be resumed or discarded
 - Previews for images, video, PDF, text and APK files; split view
-- Image and PDF viewers, small-text editor, open with and share
+- Image gallery: swipe, pinch and double-tap zoom, EXIF details, slideshow
+- PDF viewer: page thumbnails, bookmarks and table of contents, search, text selection
+- Text editor (files up to 1 MB): line numbers, syntax colours, find and replace, encodings
+- Split view: separate sorting, drag between panes, folder comparison with a preview before
+  copying missing or changed files (nothing is deleted; replaced files go to Trash)
+- Open with and share
 - Batch rename (numbering, find and replace, prefix and suffix)
 - Settings: theme, icon size, folder color wheel, vibration
 
