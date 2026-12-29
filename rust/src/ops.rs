@@ -398,6 +398,10 @@ impl Transfer<'_> {
                 self.journal.stayed(key)?;
                 return Err(e);
             }
+            // Keep the durable "leaving" record until the source parent is
+            // synced. A retry can then finish this sync if it fails here.
+            durable::sync_parent(src)?;
+            self.journal.finished(key)?;
         }
         self.job.item_done();
         Ok(skipped)
@@ -419,9 +423,10 @@ impl Transfer<'_> {
                 self.journal.stayed(key)?;
                 return Err(e);
             }
-            // So that the original cannot come back after it is recorded as
-            // moved. It is gone either way, so a failure here is not one.
-            let _ = durable::sync_parent(src);
+            // Keep the durable "leaving" record until the source parent is
+            // synced. If this fails, a retry can finish the sync without
+            // copying or removing the destination again.
+            durable::sync_parent(src)?;
         }
         self.journal.finished(src.as_os_str())?;
         self.job.item_done();
