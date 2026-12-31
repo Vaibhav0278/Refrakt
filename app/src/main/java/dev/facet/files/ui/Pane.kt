@@ -1,5 +1,8 @@
 package dev.facet.files.ui
 
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -39,7 +42,8 @@ import dev.facet.files.storage.Storage
 
 /** One tab's contents. In split view two of these are on screen. */
 @Composable
-fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier, drag: PaneDrag? = null) {
+fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
+    val drag = LocalDragAndDrop.current
     val context = LocalContext.current
     val haptics = rememberHaptics()
     val path = tab.path
@@ -61,7 +65,7 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier, drag: P
     Column(
         modifier
             .then(outline)
-            .onGloballyPositioned { drag?.place(tab, it) }
+            .dropTarget(path, pane = tab)
             // Touching a pane makes it the one the toolbar acts on, before the touch is handled.
             .pointerInput(tab) {
                 awaitEachGesture {
@@ -87,7 +91,15 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier, drag: P
                 }
             }
         }
-        Box(Modifier.fillMaxSize()) {
+        val scroller = remember(tab, model.tree) {
+            // The tree scrolls itself.
+            if (model.tree) null else DragScroller { tab.scroll.scrollBy(it.y) }
+        }
+        DisposableEffect(drag, scroller) {
+            if (scroller != null) drag?.scrollers?.add(scroller)
+            onDispose { drag?.scrollers?.remove(scroller) }
+        }
+        Box(Modifier.fillMaxSize().onGloballyPositioned { scroller?.coordinates = it }) {
             if (path == null) {
                 HomeScreen(model)
             } else {
@@ -104,7 +116,7 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier, drag: P
                     } else {
                         // In split view, holding only adds, so that what is held can be dragged.
                         tab.selection = tab.selection + entry.path
-                        drag.armed = tab
+                        drag.held = Held(tab.entries.map { it.path }.filter { it in tab.selection }, tab)
                     }
                 }
                 if (model.tree) {
@@ -141,8 +153,16 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier, drag: P
                             }
                         },
                         onSelect = { entry ->
-                            enter(entry)
-                            hold(entry)
+                            if (drag != null && Storage.parent(entry.path) != tab.path) {
+                                // Opening its folder now would move the tree from under the finger.
+                                haptics.select()
+                                drag.held = Held(listOf(entry.path), tab) {
+                                    enter(entry)
+                                    tab.selection = setOf(entry.path)
+                                }
+                            } else {
+                                hold(entry)
+                            }
                         },
                     )
                 } else {
@@ -186,7 +206,7 @@ private fun Breadcrumbs(model: FilesViewModel, path: String) {
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
             Text(
                 folderTitle(model, folder),
-                Modifier.clickable {
+                Modifier.dropTarget(folder).clickable {
                     haptics.tap()
                     model.open(folder)
                 }.padding(horizontal = 6.dp, vertical = 12.dp),

@@ -480,17 +480,25 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     fun paste(conflict: Conflict) {
         val clip = clipboard ?: return
         val dest = tab.path ?: return
-        if (!canOperate(clip.paths + dest)) return
-        val type = if (clip.moving) OperationType.MOVE else OperationType.COPY
-        OperationCenter.enqueue(type, clip.paths, dest, conflict.ordinal)
         // Moved items can only be moved once.
-        if (clip.moving) clipboard = null
+        if (transfer(clip.paths, dest, clip.moving, conflict) && clip.moving) clipboard = null
     }
 
-    /** Calls [found] with whether pasting here would collide with existing names. */
-    fun checkConflicts(found: (Boolean) -> Unit) {
-        val dest = tab.path ?: return
-        val paths = clipboard?.paths.orEmpty()
+    /** Queues a copy or move into [dest]. False if the storage cannot do it. */
+    fun transfer(paths: List<String>, dest: String, moving: Boolean, conflict: Conflict): Boolean {
+        if (!canOperate(paths + dest)) return false
+        val type = if (moving) OperationType.MOVE else OperationType.COPY
+        OperationCenter.enqueue(type, paths, dest, conflict.ordinal)
+        return true
+    }
+
+    /** Calls [found] with whether putting [paths] in [dest] would collide with existing names. */
+    fun checkConflicts(
+        paths: List<String> = clipboard?.paths.orEmpty(),
+        dest: String? = tab.path,
+        found: (Boolean) -> Unit,
+    ) {
+        if (dest == null) return
         viewModelScope.launch {
             try {
                 val storage = Storage.of(dest)

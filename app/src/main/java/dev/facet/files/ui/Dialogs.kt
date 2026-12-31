@@ -27,6 +27,7 @@ import kotlin.coroutines.cancellation.CancellationException
 sealed interface BrowserDialog {
     data object Create : BrowserDialog
     data object PasteConflict : BrowserDialog
+    data class DropConflict(val paths: List<String>, val dest: String, val moving: Boolean) : BrowserDialog
     data class Rename(val entry: Entry) : BrowserDialog
     data class BatchRename(val entries: List<Entry>) : BrowserDialog
     data class Delete(val paths: List<String>) : BrowserDialog
@@ -110,29 +111,37 @@ fun BrowserDialogs(model: FilesViewModel, dialog: BrowserDialog, close: () -> Un
             )
         }
 
-        BrowserDialog.PasteConflict -> {
-            fun paste(conflict: Conflict) {
-                haptics.tap()
-                model.paste(conflict)
-                close()
-            }
-            AlertDialog(
-                onDismissRequest = close,
-                title = { Text("Some names already exist") },
-                text = {
-                    Column {
-                        TextButton(onClick = { paste(Conflict.KEEP_BOTH) }) { Text("Keep both") }
-                        TextButton(onClick = { paste(Conflict.OVERWRITE) }) { Text("Replace files, merge folders") }
-                        TextButton(onClick = { paste(Conflict.SKIP) }) { Text("Skip existing files") }
-                    }
-                },
-                confirmButton = {},
-                dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
-            )
+        BrowserDialog.PasteConflict -> ConflictDialog(close) { model.paste(it) }
+
+        is BrowserDialog.DropConflict -> ConflictDialog(close) {
+            model.transfer(dialog.paths, dialog.dest, dialog.moving, it)
         }
 
         is BrowserDialog.Properties -> PropertiesDialog(dialog.entry, close)
     }
+}
+
+@Composable
+private fun ConflictDialog(close: () -> Unit, resolve: (Conflict) -> Unit) {
+    val haptics = rememberHaptics()
+    fun choose(conflict: Conflict) {
+        haptics.tap()
+        resolve(conflict)
+        close()
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Some names already exist") },
+        text = {
+            Column {
+                TextButton(onClick = { choose(Conflict.KEEP_BOTH) }) { Text("Keep both") }
+                TextButton(onClick = { choose(Conflict.OVERWRITE) }) { Text("Replace files, merge folders") }
+                TextButton(onClick = { choose(Conflict.SKIP) }) { Text("Skip existing files") }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+    )
 }
 
 @Composable

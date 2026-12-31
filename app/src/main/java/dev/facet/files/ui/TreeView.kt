@@ -1,5 +1,7 @@
 package dev.facet.files.ui
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animate
@@ -172,6 +174,18 @@ fun TreeView(
             val scope = rememberCoroutineScope()
             val motion = remember(tab) { arrayOfNulls<Job>(1) }
 
+            val drag = LocalDragAndDrop.current
+            val scroller = remember(tab) {
+                DragScroller { delta ->
+                    motion[0]?.cancel()
+                    tab.treeCamera = limit(tab.treeCamera + delta / tab.treeZoom, tab.treeZoom)
+                }
+            }
+            DisposableEffect(drag, scroller) {
+                drag?.scrollers?.add(scroller)
+                onDispose { drag?.scrollers?.remove(scroller) }
+            }
+
             // Bring the newly opened branch, or the revealed item, into view once it is listed.
             val ready = !tab.loading && chain.all { it in tab.branches }
             val focus = path + "\n" + tab.highlight.orEmpty()
@@ -210,7 +224,7 @@ fun TreeView(
 
             val line = MaterialTheme.colorScheme.outlineVariant
             val active = MaterialTheme.colorScheme.primary
-            Canvas(Modifier.fillMaxSize()) {
+            Canvas(Modifier.fillMaxSize().onGloballyPositioned { scroller.coordinates = it }) {
                 val camera = tab.treeCamera
                 val zoom = tab.treeZoom
                 // Lines keep their thickness on screen when the tree is zoomed out.
@@ -258,7 +272,7 @@ fun TreeView(
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             // Something above, such as a drag to the other pane, has the touch.
-                            if (event.changes.any { it.isConsumed }) break
+                            if (drag?.held != null || event.changes.any { it.isConsumed }) break
                             val pressed = event.changes.filter { it.pressed }
                             if (pressed.isEmpty()) {
                                 if (moving) event.changes.forEach { it.consume() }
@@ -326,7 +340,7 @@ fun TreeView(
                                 expanded = column == 0 || index == branch.expanded,
                                 selected = column > 0 && entry.path in tab.selection,
                                 highlighted = entry.path == tab.highlight,
-                                modifier = place,
+                                modifier = place.dropTarget(entry.path.takeIf { entry.isDir }),
                                 onClick = { onOpen(entry) },
                                 onLongClick = { if (column > 0) onSelect(entry) },
                             )

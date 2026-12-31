@@ -100,7 +100,9 @@ fun FileGrid(
                 if (highlighted) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                 else Modifier
             val badge = folderBadge(entry, roots)
-            val clicks = Modifier.combinedClickable(onClick = { onClick(entry) }, onLongClick = { onLongClick(entry) })
+            val clicks = Modifier
+                .dropTarget(entry.path.takeIf { entry.isDir })
+                .combinedClickable(onClick = { onClick(entry) }, onLongClick = { onLongClick(entry) })
             if (grid) {
                 Column(
                     clicks.background(background).then(outline).padding(8.dp),

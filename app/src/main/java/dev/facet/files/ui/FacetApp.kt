@@ -2,6 +2,10 @@
 
 package dev.facet.files.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalDensity
+import dev.facet.files.storage.Storage
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -60,7 +64,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -130,9 +133,9 @@ private fun Browser(model: FilesViewModel) {
     val activity = LocalContext.current as? Activity
     val context = LocalContext.current
     val haptics = rememberHaptics()
-    val drag = remember { PaneDrag() }
+    val drag = remember { DragAndDrop() }
     // A drop waiting to be told whether to copy or move.
-    var dropped by remember { mutableStateOf<Pair<Tab, Tab>?>(null) }
+    var dropped by remember { mutableStateOf<Pair<Held, String>?>(null) }
 
     /** Copies or moves what is selected in [from] into the folder [to] shows. */
     fun send(from: Tab, to: Tab, moving: Boolean) {
@@ -155,6 +158,25 @@ private fun Browser(model: FilesViewModel) {
         }
     }
 
+    val density = LocalDensity.current
+    LaunchedEffect(drag.dragging) {
+        if (drag.dragging == null) return@LaunchedEffect
+        val edge = with(density) { 64.dp.toPx() }
+        val speed = with(density) { 14.dp.toPx() }
+        while (true) {
+            withFrameNanos {}
+            drag.frame(edge, speed)
+        }
+    }
+    LaunchedEffect(drag.over) { if (drag.over != null) haptics.tap() }
+
+    // Around the whole screen, so that tabs can be dropped on as well as what is below them.
+    CompositionLocalProvider(LocalDragAndDrop provides drag) {
+    Box(
+        Modifier.fillMaxSize().then(
+            remember(drag) { drag.modifier { held, folder -> dropped = held to folder } },
+        ),
+    ) {
     Scaffold(
         topBar = {
             Column {
@@ -250,50 +272,50 @@ private fun Browser(model: FilesViewModel) {
             }
         },
     ) { padding ->
-        val dragging = if (model.panes.isEmpty()) null else drag
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .onGloballyPositioned(drag::originAt)
-                .then(
-                    if (dragging == null) Modifier
-                    else drag.modifier({ from, to -> if (to.path != null && to.path != from.path) dropped = from to to }) {
-                        model.panes
-                    },
-                ),
-        ) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val panes = model.panes
-                when {
-                    panes.isEmpty() -> key(tab.id) { Pane(model, tab, Modifier.fillMaxSize()) }
-                    // Side by side when wide, one above the other on an upright phone.
-                    maxWidth > maxHeight -> Row(Modifier.fillMaxSize()) {
-                        key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxHeight(), drag) }
-                        VerticalDivider()
-                        key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxHeight(), drag) }
-                    }
-                    else -> Column(Modifier.fillMaxSize()) {
-                        key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxWidth(), drag) }
-                        HorizontalDivider(thickness = 3.dp)
-                        key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxWidth(), drag) }
-                    }
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            val panes = model.panes
+            when {
+                panes.isEmpty() -> key(tab.id) { Pane(model, tab, Modifier.fillMaxSize()) }
+                // Side by side when wide, one above the other on an upright phone.
+                maxWidth > maxHeight -> Row(Modifier.fillMaxSize()) {
+                    key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxHeight()) }
+                    VerticalDivider()
+                    key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxHeight()) }
+                }
+                else -> Column(Modifier.fillMaxSize()) {
+                    key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxWidth()) }
+                    HorizontalDivider(thickness = 3.dp)
+                    key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxWidth()) }
                 }
             }
-            if (dragging != null) DragLabel(drag, model.panes)
         }
     }
+    DragLabel(drag) { folderTitle(model, it) }
+    }
+    }
 
-    dropped?.let { (from, to) ->
+    dropped?.let { (held, folder) ->
+        // What is already there has nowhere to go.
+        val paths = held.paths.filter { Storage.parent(it) != folder }
         fun choose(moving: Boolean) {
             haptics.tap()
             dropped = null
-            send(from, to, moving)
+            val from = held.from
+            from.selection = emptySet()
+            model.focus(from)
+            // A folder on the way to what is on screen is leaving: step out of it first.
+            val at = from.path
+            val leaving = paths.firstOrNull { at == it || at?.startsWith("$it/") == true }
+            if (moving && leaving != null) Storage.parent(leaving)?.let(model::open)
+            model.checkConflicts(paths, folder) { found ->
+                if (found) dialog = BrowserDialog.DropConflict(paths, folder, moving)
+                else model.transfer(paths, folder, moving, Conflict.KEEP_BOTH)
+            }
         }
         AlertDialog(
             onDismissRequest = { dropped = null },
-            title = { Text("${from.selection.size} selected") },
-            text = { Text("Into ${to.path?.let { folderTitle(model, it) }}") },
+            title = { Text(paths.singleOrNull()?.let(Storage::label) ?: "${paths.size} items") },
+            text = { Text("Into ${folderTitle(model, folder)}") },
             confirmButton = {
                 Row {
                     TextButton(onClick = { choose(false) }) { Text("Copy") }

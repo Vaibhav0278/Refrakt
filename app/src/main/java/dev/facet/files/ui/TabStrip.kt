@@ -48,6 +48,7 @@ fun TabStrip(model: FilesViewModel, title: (Tab) -> String) {
             val shown = tab in model.panes
             val colors = MaterialTheme.colorScheme
             Surface(
+                modifier = Modifier.dropTarget(tab.path),
                 onClick = {
                     haptics.tap()
                     model.selectTab(index)

@@ -115,6 +115,8 @@ private data class Shortcut(
     val color: Color,
     val detail: String? = null,
     val remove: (() -> Unit)? = null,
+    /** The folder it opens, if it can be dropped on. */
+    val folder: String? = null,
     val open: () -> Unit,
 )
 
@@ -129,7 +131,8 @@ fun HomeScreen(model: FilesViewModel) {
     }
     fun folder(directory: String, label: String, icon: ImageVector, color: Color): Shortcut? {
         if (directory !in present) return null
-        return Shortcut(label, icon, color) { model.open(storage.child(primary, directory)) }
+        val target = storage.child(primary, directory)
+        return Shortcut(label, icon, color, folder = target) { model.open(target) }
     }
     val folders = listOfNotNull(
         folder(Environment.DIRECTORY_DOWNLOADS, "Downloads", Icons.Rounded.Download, Accent.blue),
@@ -145,7 +148,7 @@ fun HomeScreen(model: FilesViewModel) {
         Shortcut("Trash", Icons.Rounded.Delete, Accent.red) { model.openTrash() },
     )
     val bookmarks = model.bookmarks.map { path ->
-        Shortcut(Storage.label(path), Icons.Rounded.Bookmark, Accent.amber, path, { model.toggleBookmark(path) }) {
+        Shortcut(Storage.label(path), Icons.Rounded.Bookmark, Accent.amber, path, { model.toggleBookmark(path) }, path) {
             model.open(path)
         }
     }
@@ -189,7 +192,7 @@ private fun StorageCard(name: String, path: String, icon: ImageVector, onClick: 
     val total = space?.total ?: 0
     val free = space?.free ?: 0
     val fraction = if (total > 0) (total - free).toFloat() / total else 0f
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+    Card(onClick = onClick, modifier = Modifier.dropTarget(path).fillMaxWidth()) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
@@ -225,7 +228,7 @@ private fun ShortcutItem(shortcut: Shortcut, grid: Boolean, haptics: Haptics) {
     val remove: @Composable () -> Unit = {
         shortcut.remove?.let { action -> ActionIcon(Icons.Rounded.Close, "Remove bookmark", action) }
     }
-    Card(onClick = open, modifier = Modifier.fillMaxWidth()) {
+    Card(onClick = open, modifier = Modifier.dropTarget(shortcut.folder).fillMaxWidth()) {
         if (grid) {
             Box(Modifier.fillMaxWidth()) {
                 Column(
