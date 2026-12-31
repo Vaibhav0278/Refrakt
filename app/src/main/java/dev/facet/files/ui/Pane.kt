@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.facet.files.FilesViewModel
 import dev.facet.files.Tab
+import dev.facet.files.core.Entry
 import dev.facet.files.storage.Storage
 
 /** One tab's contents. In split view two of these are on screen. */
@@ -47,7 +48,8 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier, drag: P
         else Modifier.border(2.dp, if (model.tab === tab) MaterialTheme.colorScheme.primary else Color.Transparent)
 
     LaunchedEffect(tab, tab.highlight, tab.entries) {
-        if (!tab.scrollPending) return@LaunchedEffect
+        // The tree does its own scrolling.
+        if (!tab.scrollPending || model.tree) return@LaunchedEffect
         val index = tab.entries.indexOfFirst { it.path == tab.highlight }
         if (index >= 0) {
             tab.scrollPending = false
@@ -89,40 +91,83 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier, drag: P
             if (path == null) {
                 HomeScreen(model)
             } else {
-                FileGrid(
-                    entries = tab.entries,
-                    selection = tab.selection,
-                    highlight = tab.highlight,
-                    roots = model.volumes.mapTo(HashSet()) { it.location },
-                    grid = model.grid,
-                    state = tab.scroll,
-                    onClick = { entry ->
-                        haptics.tap()
-                        tab.highlight = null
-                        if (tab.selection.isNotEmpty()) toggle(tab, entry) else openEntry(model, context, entry)
-                    },
-                    onLongClick = {
-                        haptics.select()
-                        tab.highlight = null
-                        if (drag == null) {
-                            toggle(tab, it)
-                        } else {
-                            // In split view, holding only adds, so that what is held can be dragged.
-                            tab.selection = tab.selection + it.path
-                            drag.armed = tab
-                        }
-                    },
-                )
+                fun click(entry: Entry) {
+                    haptics.tap()
+                    tab.highlight = null
+                    if (tab.selection.isNotEmpty()) toggle(tab, entry) else openEntry(model, context, entry)
+                }
+                fun hold(entry: Entry) {
+                    haptics.select()
+                    tab.highlight = null
+                    if (drag == null) {
+                        toggle(tab, entry)
+                    } else {
+                        // In split view, holding only adds, so that what is held can be dragged.
+                        tab.selection = tab.selection + entry.path
+                        drag.armed = tab
+                    }
+                }
+                if (model.tree) {
+                    // An item outside the current folder makes its folder current first.
+                    fun enter(entry: Entry): Boolean {
+                        val folder = Storage.parent(entry.path) ?: return false
+                        if (folder == tab.path) return false
+                        val listed = tab.branches[folder].orEmpty()
+                        model.open(folder)
+                        tab.entries = listed
+                        return true
+                    }
+                    TreeView(
+                        model,
+                        tab,
+                        onOpen = { entry ->
+                            val at = tab.path.orEmpty()
+                            val expanded = generateSequence(at) { if (model.isRoot(it)) null else Storage.parent(it) }
+                                .any { it == entry.path }
+                            when {
+                                entry.isDir && tab.selection.isEmpty() -> {
+                                    haptics.tap()
+                                    // Tapping an open folder closes it; the volume closes all below it.
+                                    val parent = Storage.parent(entry.path)
+                                    if (expanded && !model.isRoot(entry.path) && parent != null) model.open(parent)
+                                    else model.open(entry.path)
+                                }
+                                model.isRoot(entry.path) -> Unit
+                                tab.selection.isNotEmpty() && enter(entry) -> {
+                                    haptics.tap()
+                                    tab.selection = setOf(entry.path)
+                                }
+                                else -> click(entry)
+                            }
+                        },
+                        onSelect = { entry ->
+                            enter(entry)
+                            hold(entry)
+                        },
+                    )
+                } else {
+                    FileGrid(
+                        entries = tab.entries,
+                        selection = tab.selection,
+                        highlight = tab.highlight,
+                        roots = model.volumes.mapTo(HashSet()) { it.location },
+                        grid = model.grid,
+                        state = tab.scroll,
+                        onClick = ::click,
+                        onLongClick = ::hold,
+                    )
+                }
                 val empty = tab.error ?: "This folder is empty".takeIf { tab.entries.isEmpty() && !tab.loading }
                 if (empty != null && !restricted) {
-                    Text(empty, Modifier.align(Alignment.Center).padding(32.dp), MaterialTheme.colorScheme.outline)
+                    val place = if (model.tree) Alignment.BottomCenter else Alignment.Center
+                    Text(empty, Modifier.align(place).padding(32.dp), MaterialTheme.colorScheme.outline)
                 }
             }
         }
     }
 }
 
-private fun toggle(tab: Tab, entry: dev.facet.files.core.Entry) {
+private fun toggle(tab: Tab, entry: Entry) {
     tab.selection = if (entry.path in tab.selection) tab.selection - entry.path else tab.selection + entry.path
 }
 

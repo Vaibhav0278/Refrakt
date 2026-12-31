@@ -3,8 +3,10 @@ package dev.facet.files
 import android.app.Application
 import android.content.Context
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -46,6 +48,10 @@ class Tab(val id: Int, sort: SortKey, ascendingSort: Boolean) {
     var highlight by mutableStateOf<String?>(null)
     var scrollPending = false
     val history = HashMap<String, LazyGridState>()
+    /** Tree view: listings of expanded folders, where it is scrolled to, and what it last moved to. */
+    val branches = mutableStateMapOf<String, List<Entry>>()
+    var treeCamera by mutableStateOf(Offset.Zero)
+    var treeFocus: String? = null
     var loader: Job? = null
 }
 
@@ -95,6 +101,12 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     var showHidden by mutableStateOf(prefs.getBoolean("hidden", false))
         private set
     var grid by mutableStateOf(prefs.getBoolean("grid", false))
+        private set
+    /** The branching tree, which takes the place of the list or grid. */
+    var tree by mutableStateOf(prefs.getBoolean("tree", false))
+        private set
+    /** Counts refreshes, so that what was listed elsewhere can be listed again. */
+    var revision by mutableStateOf(0)
         private set
     var homeGrid by mutableStateOf(prefs.getBoolean("homeGrid", true))
         private set
@@ -369,6 +381,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         reloadVolumes()
+        revision++
         tabs.forEach { load(it) }
     }
 
@@ -411,9 +424,14 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    fun toggleGrid() {
-        grid = !grid
-        prefs.edit().putBoolean("grid", grid).apply()
+    fun toggleGrid() = chooseView(grid = !grid, tree = false)
+
+    fun chooseView(grid: Boolean, tree: Boolean) {
+        this.grid = grid
+        this.tree = tree
+        // Center the tree afresh the next time it is shown.
+        tabs.forEach { it.treeFocus = null }
+        prefs.edit().putBoolean("grid", grid).putBoolean("tree", tree).apply()
     }
 
     fun toggleHomeGrid() {

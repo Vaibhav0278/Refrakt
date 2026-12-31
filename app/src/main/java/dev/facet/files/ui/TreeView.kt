@@ -1,0 +1,357 @@
+package dev.facet.files.ui
+
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import dev.facet.files.FilesViewModel
+import dev.facet.files.Tab
+import dev.facet.files.core.Entry
+import dev.facet.files.core.SortKey
+import dev.facet.files.core.formatSize
+import dev.facet.files.storage.Storage
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.floor
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/** How many rows of a branch are centered on its folder; longer ones run downwards. */
+private const val CENTERED_ROWS = 6
+
+/** One column of the tree: the contents of an expanded folder, or the volume itself. */
+private class Branch(val entries: List<Entry>, val top: Float, val expanded: Int)
+
+/**
+ * The folders from the volume down to the one the tab shows, each opened into a
+ * branch of connected cards. The deepest one is the tab's folder, so paste,
+ * create, back and the selection bar act on it as in the other views.
+ */
+@Composable
+fun TreeView(
+    model: FilesViewModel,
+    tab: Tab,
+    onOpen: (Entry) -> Unit,
+    onSelect: (Entry) -> Unit,
+) {
+    val path = tab.path ?: return
+    val chain = remember(path, model.volumes) {
+        generateSequence(path) { if (model.isRoot(it)) null else Storage.parent(it) }.toList().reversed()
+    }
+
+    // Folders above the current one are listed here; the tab lists the current one.
+    LaunchedEffect(tab, chain, tab.sortKey, tab.ascending, model.showHidden, model.revision) {
+        chain.dropLast(1).forEach { folder ->
+            tab.branches[folder] = try {
+                Storage.of(folder).list(folder, tab.sortKey, tab.ascending, model.showHidden)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+    }
+    LaunchedEffect(tab, path, tab.entries, tab.loading) {
+        if (!tab.loading) tab.branches[path] = tab.entries
+    }
+
+    val density = LocalDensity.current
+    val textScale = density.fontScale.coerceAtLeast(1f)
+    val nodeWidth = with(density) { (184.dp * textScale).toPx() }
+    val nodeHeight = with(density) { (68.dp * textScale).toPx() }
+    val columnStep = nodeWidth + with(density) { 40.dp.toPx() }
+    val rowStep = nodeHeight + with(density) { 10.dp.toPx() }
+    val margin = with(density) { 12.dp.toPx() }
+
+    val rootEntry = remember(chain.first(), model.volumes) {
+        Entry(chain.first(), folderTitle(model, chain.first()), true, 0, 0)
+    }
+    val branches = buildList {
+        add(Branch(listOf(rootEntry), 0f, 0))
+        chain.forEachIndexed { depth, folder ->
+            val listed =
+                if (folder == path && (!tab.loading || folder !in tab.branches)) tab.entries
+                else tab.branches[folder].orEmpty()
+            val next = chain.getOrNull(depth + 1)
+            var expanded = if (next == null) -1 else listed.indexOfFirst { it.path == next }
+            // A hidden folder on the way down still has to be on the tree.
+            val entries = if (next != null && expanded < 0) {
+                expanded = 0
+                listOf(Entry(next, Storage.name(next), true, 0, 0)) + listed
+            } else {
+                listed
+            }
+            val parent = last()
+            val middle = parent.top + parent.expanded * rowStep + nodeHeight / 2
+            val above = (min(entries.size, CENTERED_ROWS) - 1).coerceAtLeast(0) * rowStep / 2
+            add(Branch(entries, middle - above - nodeHeight / 2, expanded))
+        }
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+            val width = constraints.maxWidth.toFloat()
+            val height = constraints.maxHeight.toFloat()
+
+            // The camera is the point of the tree at the top left of the screen.
+            val right = (branches.size - 1) * columnStep + nodeWidth
+            val highest = branches.minOf { it.top }
+            val lowest = branches.maxOf { it.top + (it.entries.size - 1).coerceAtLeast(0) * rowStep + nodeHeight }
+            val minX = -margin
+            val maxX = (right - nodeWidth).coerceAtLeast(minX)
+            val minY = highest - height / 2
+            val maxY = (lowest - height / 2).coerceAtLeast(minY)
+            val limit by rememberUpdatedState { at: Offset ->
+                Offset(at.x.coerceIn(minX, maxX), at.y.coerceIn(minY, maxY))
+            }
+
+            val scope = rememberCoroutineScope()
+            val motion = remember(tab) { arrayOfNulls<Job>(1) }
+
+            // Bring the newly opened branch, or the revealed item, into view once it is listed.
+            val ready = !tab.loading && chain.all { it in tab.branches }
+            val focus = path + "\n" + tab.highlight.orEmpty()
+            LaunchedEffect(tab, focus, ready, width, height) {
+                if (!ready || tab.treeFocus == focus) return@LaunchedEffect
+                val last = branches.last()
+                val found = last.entries.indexOfFirst { it.path == tab.highlight }
+                val parent = branches[branches.size - 2]
+                val middle =
+                    if (found >= 0) last.top + found * rowStep + nodeHeight / 2
+                    else parent.top + parent.expanded * rowStep + nodeHeight / 2
+                val target = Offset((right + margin - width).coerceAtLeast(minX), middle - height / 2)
+                motion[0]?.cancel()
+                if (tab.treeFocus == null) {
+                    tab.treeCamera = target
+                } else {
+                    motion[0] = scope.launch {
+                        animate(Offset.VectorConverter, tab.treeCamera, target) { value, _ -> tab.treeCamera = value }
+                    }
+                }
+                tab.treeFocus = focus
+                tab.scrollPending = false
+            }
+
+            // Only the cards on screen exist, however large the folders are.
+            val shown = remember(branches, height) {
+                derivedStateOf {
+                    branches.map { branch ->
+                        val first = floor((tab.treeCamera.y - branch.top) / rowStep).toInt() - 1
+                        val count = (height / rowStep).toInt() + 3
+                        first.coerceAtLeast(0)..min(first + count, branch.entries.lastIndex)
+                    }
+                }
+            }
+
+            val line = MaterialTheme.colorScheme.outlineVariant
+            val active = MaterialTheme.colorScheme.primary
+            Canvas(Modifier.fillMaxSize()) {
+                val camera = tab.treeCamera
+                for (column in 1 until branches.size) {
+                    val parent = branches[column - 1]
+                    val branch = branches[column]
+                    val from = Offset(
+                        (column - 1) * columnStep + nodeWidth - camera.x,
+                        parent.top + parent.expanded * rowStep + nodeHeight / 2 - camera.y,
+                    )
+                    fun connect(index: Int) {
+                        val to = Offset(column * columnStep - camera.x, branch.top + index * rowStep + nodeHeight / 2 - camera.y)
+                        val bend = (from.x + to.x) / 2
+                        val curve = Path().apply {
+                            moveTo(from.x, from.y)
+                            cubicTo(bend, from.y, bend, to.y, to.x, to.y)
+                        }
+                        val open = index == branch.expanded
+                        drawPath(curve, if (open) active else line, style = Stroke((if (open) 2.5.dp else 1.5.dp).toPx()))
+                    }
+                    shown.value[column].forEach { if (it != branch.expanded) connect(it) }
+                    // Drawn last, so that the way down stays on top.
+                    if (branch.expanded >= 0) connect(branch.expanded)
+                }
+            }
+
+            Box(
+                Modifier.fillMaxSize().pointerInput(tab) {
+                    val velocity = VelocityTracker()
+                    detectDragGestures(
+                        onDragStart = {
+                            motion[0]?.cancel()
+                            velocity.resetTracking()
+                        },
+                        onDragEnd = {
+                            val speed = velocity.calculateVelocity()
+                            motion[0] = scope.launch {
+                                AnimationState(Offset.VectorConverter, tab.treeCamera, Offset(-speed.x, -speed.y))
+                                    .animateDecay(exponentialDecay(frictionMultiplier = 1.5f)) {
+                                        tab.treeCamera = limit(value)
+                                    }
+                            }
+                        },
+                    ) { change, amount ->
+                        change.consume()
+                        velocity.addPosition(change.uptimeMillis, change.position)
+                        tab.treeCamera = limit(tab.treeCamera - amount)
+                    }
+                },
+            ) {
+                branches.forEachIndexed { column, branch ->
+                    shown.value[column].forEach { index ->
+                        val entry = branch.entries[index]
+                        key(column, entry.path) {
+                            val place = Modifier
+                                .absoluteOffset {
+                                    IntOffset(
+                                        (column * columnStep - tab.treeCamera.x).roundToInt(),
+                                        (branch.top + index * rowStep - tab.treeCamera.y).roundToInt(),
+                                    )
+                                }
+                                .size(with(density) { nodeWidth.toDp() }, with(density) { nodeHeight.toDp() })
+                            Node(
+                                model = model,
+                                entry = entry,
+                                isVolume = column == 0,
+                                expanded = column == 0 || index == branch.expanded,
+                                selected = column > 0 && entry.path in tab.selection,
+                                highlighted = entry.path == tab.highlight,
+                                modifier = place,
+                                onClick = { onOpen(entry) },
+                                onLongClick = { if (column > 0) onSelect(entry) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Node(
+    model: FilesViewModel,
+    entry: Entry,
+    isVolume: Boolean,
+    expanded: Boolean,
+    selected: Boolean,
+    highlighted: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val detail by produceState(
+        if (entry.isDir) "" else formatSize(entry.size),
+        entry.path, entry.size, entry.modified, model.showHidden, model.revision,
+    ) {
+        if (!entry.isDir) {
+            value = formatSize(entry.size)
+            return@produceState
+        }
+        val storage = Storage.of(entry.path)
+        value = try {
+            if (isVolume) {
+                storage.space(entry.path)?.let { formatSize(it.total) }.orEmpty()
+            } else if (storage.isRestricted(context, entry.path)) {
+                "Restricted"
+            } else {
+                val count = storage.list(entry.path, SortKey.NAME, true, model.showHidden).size
+                if (count == 1) "1 item" else "$count items"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Folder"
+        }
+    }
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier.semantics { if (entry.isDir) stateDescription = if (expanded) "Expanded" else "Collapsed" },
+        shape = MaterialTheme.shapes.medium,
+        color = when {
+            selected -> colors.secondaryContainer
+            expanded || highlighted -> colors.primaryContainer
+            else -> colors.surfaceContainerHigh
+        },
+        border = if (expanded || highlighted) BorderStroke(2.dp, colors.primary) else null,
+    ) {
+        Row(
+            Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isVolume) {
+                val removable = model.volumes.firstOrNull { it.location == entry.path }?.removable == true
+                Icon(
+                    if (removable) Icons.Rounded.SdStorage else Icons.Rounded.Smartphone,
+                    null,
+                    Modifier.size(36.dp),
+                )
+            } else {
+                val roots = model.volumes.mapTo(HashSet()) { it.location }
+                EntryIcon(entry, 40.dp, selected, folderBadge(entry, roots))
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(entry.label, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1)
+            }
+            if (entry.isDir) {
+                Icon(
+                    if (expanded) Icons.Rounded.KeyboardArrowDown
+                    else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    null,
+                    Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}

@@ -136,7 +136,7 @@ fun describe(entry: Entry): String =
     if (entry.isDir) formatDate(entry.modified) else "${formatSize(entry.size)} · ${formatDate(entry.modified)}"
 
 @Composable
-private fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: ImageVector?) {
+internal fun EntryIcon(entry: Entry, size: Dp, selected: Boolean, badge: ImageVector?) {
     val context = LocalContext.current
     val preview by produceState<Bitmap?>(null, entry.path, entry.modified, entry.size) {
         value = thumbnail(context, entry)
@@ -206,5 +206,5 @@ private val standardFolders: Map<String, ImageVector> = mapOf(
 )
 
 /** Only Android's own folders at the top of a storage volume get a badge. */
-private fun folderBadge(entry: Entry, roots: Set<String>): ImageVector? =
+internal fun folderBadge(entry: Entry, roots: Set<String>): ImageVector? =
     if (entry.isDir && Storage.parent(entry.path) in roots) standardFolders[entry.name] else null

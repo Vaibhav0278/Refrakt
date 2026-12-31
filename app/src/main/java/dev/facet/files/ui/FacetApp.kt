@@ -18,8 +18,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
@@ -190,11 +192,7 @@ private fun Browser(model: FilesViewModel) {
                             }
                             if (path != null) {
                                 ActionIcon(Icons.Rounded.Search, "Search") { model.overlay = Overlay.Search(path) }
-                                ActionIcon(
-                                    if (model.grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                                    "Change view",
-                                    model::toggleGrid,
-                                )
+                                ViewMenu(model)
                                 SortMenu(model)
                             }
                             OverflowMenu(
@@ -399,6 +397,38 @@ private fun PasteBar(model: FilesViewModel, clip: Clipboard, askConflict: () -> 
         }) {
             Icon(Icons.Rounded.ContentPaste, null)
             Text(" Paste here")
+        }
+    }
+}
+
+@Composable
+private fun ViewMenu(model: FilesViewModel) {
+    var open by remember { mutableStateOf(false) }
+    val haptics = rememberHaptics()
+    Box {
+        val icon = when {
+            model.tree -> Icons.Rounded.AccountTree
+            model.grid -> Icons.Rounded.GridView
+            else -> Icons.AutoMirrored.Rounded.ViewList
+        }
+        ActionIcon(icon, "Change view") { open = true }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            listOf(
+                Triple("List", false, false),
+                Triple("Grid", true, false),
+                Triple("Branching tree", model.grid, true),
+            ).forEach { (label, grid, tree) ->
+                val chosen = tree == model.tree && (tree || grid == model.grid)
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    trailingIcon = { if (chosen) Icon(Icons.Rounded.Check, "Selected") },
+                    onClick = {
+                        haptics.tap()
+                        model.chooseView(grid, tree)
+                        open = false
+                    },
+                )
+            }
         }
     }
 }

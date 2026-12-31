@@ -5,7 +5,7 @@ Its feature set is inspired by [Prism File Explorer](https://github.com/Raival-e
 the code is written from scratch (Prism is GPLv3 and none of it is used here).
 
 ## Features
-- Tabs, breadcrumbs, list and grid views, image thumbnails, bookmarks
+- Tabs, breadcrumbs, list, grid and branching tree views, image thumbnails, bookmarks
 - Sorting (name, size, date, type), hidden files toggle
 - Copy, move, delete, rename, create, with progress, cancel and conflict choices
 - Recursive search, largest-files finder, storage usage
