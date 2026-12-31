@@ -51,6 +51,7 @@ class Tab(val id: Int, sort: SortKey, ascendingSort: Boolean) {
     /** Tree view: listings of expanded folders, where it is scrolled to, and what it last moved to. */
     val branches = mutableStateMapOf<String, List<Entry>>()
     var treeCamera by mutableStateOf(Offset.Zero)
+    var treeZoom by mutableStateOf(1f)
     var treeFocus: String? = null
     var loader: Job? = null
 }

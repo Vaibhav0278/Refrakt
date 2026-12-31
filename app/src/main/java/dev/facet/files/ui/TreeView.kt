@@ -9,7 +9,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -42,7 +46,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +77,10 @@ import kotlinx.coroutines.launch
 
 /** How many rows of a branch are centered on its folder; longer ones run downwards. */
 private const val CENTERED_ROWS = 6
+
+/** How far the tree can be pinched out and in. */
+private const val MIN_ZOOM = 0.2f
+private const val MAX_ZOOM = 2f
 
 /** One column of the tree: the contents of an expanded folder, or the volume itself. */
 private class Branch(val entries: List<Entry>, val top: Float, val expanded: Int)
@@ -144,16 +156,17 @@ fun TreeView(
             val width = constraints.maxWidth.toFloat()
             val height = constraints.maxHeight.toFloat()
 
-            // The camera is the point of the tree at the top left of the screen.
+            // The camera is the point of the tree at the top left of the screen. It and the
+            // layout are in unzoomed pixels; zooming scales them on the way to the screen.
             val right = (branches.size - 1) * columnStep + nodeWidth
             val highest = branches.minOf { it.top }
             val lowest = branches.maxOf { it.top + (it.entries.size - 1).coerceAtLeast(0) * rowStep + nodeHeight }
             val minX = -margin
             val maxX = (right - nodeWidth).coerceAtLeast(minX)
-            val minY = highest - height / 2
-            val maxY = (lowest - height / 2).coerceAtLeast(minY)
-            val limit by rememberUpdatedState { at: Offset ->
-                Offset(at.x.coerceIn(minX, maxX), at.y.coerceIn(minY, maxY))
+            val limit by rememberUpdatedState { at: Offset, zoom: Float ->
+                val half = height / zoom / 2
+                val minY = highest - half
+                Offset(at.x.coerceIn(minX, maxX), at.y.coerceIn(minY, (lowest - half).coerceAtLeast(minY)))
             }
 
             val scope = rememberCoroutineScope()
@@ -170,7 +183,8 @@ fun TreeView(
                 val middle =
                     if (found >= 0) last.top + found * rowStep + nodeHeight / 2
                     else parent.top + parent.expanded * rowStep + nodeHeight / 2
-                val target = Offset((right + margin - width).coerceAtLeast(minX), middle - height / 2)
+                val zoom = tab.treeZoom
+                val target = Offset((right + margin - width / zoom).coerceAtLeast(minX), middle - height / zoom / 2)
                 motion[0]?.cancel()
                 if (tab.treeFocus == null) {
                     tab.treeCamera = target
@@ -188,7 +202,7 @@ fun TreeView(
                 derivedStateOf {
                     branches.map { branch ->
                         val first = floor((tab.treeCamera.y - branch.top) / rowStep).toInt() - 1
-                        val count = (height / rowStep).toInt() + 3
+                        val count = (height / tab.treeZoom / rowStep).toInt() + 3
                         first.coerceAtLeast(0)..min(first + count, branch.entries.lastIndex)
                     }
                 }
@@ -198,50 +212,93 @@ fun TreeView(
             val active = MaterialTheme.colorScheme.primary
             Canvas(Modifier.fillMaxSize()) {
                 val camera = tab.treeCamera
-                for (column in 1 until branches.size) {
-                    val parent = branches[column - 1]
-                    val branch = branches[column]
-                    val from = Offset(
-                        (column - 1) * columnStep + nodeWidth - camera.x,
-                        parent.top + parent.expanded * rowStep + nodeHeight / 2 - camera.y,
-                    )
-                    fun connect(index: Int) {
-                        val to = Offset(column * columnStep - camera.x, branch.top + index * rowStep + nodeHeight / 2 - camera.y)
-                        val bend = (from.x + to.x) / 2
-                        val curve = Path().apply {
-                            moveTo(from.x, from.y)
-                            cubicTo(bend, from.y, bend, to.y, to.x, to.y)
+                val zoom = tab.treeZoom
+                // Lines keep their thickness on screen when the tree is zoomed out.
+                val thin = 1.5.dp.toPx() / min(zoom, 1f)
+                val thick = 2.5.dp.toPx() / min(zoom, 1f)
+                withTransform({
+                    scale(zoom, zoom, Offset.Zero)
+                    translate(-camera.x, -camera.y)
+                }) {
+                    for (column in 1 until branches.size) {
+                        val parent = branches[column - 1]
+                        val branch = branches[column]
+                        val from = Offset(
+                            (column - 1) * columnStep + nodeWidth,
+                            parent.top + parent.expanded * rowStep + nodeHeight / 2,
+                        )
+                        fun connect(index: Int) {
+                            val to = Offset(column * columnStep, branch.top + index * rowStep + nodeHeight / 2)
+                            val bend = (from.x + to.x) / 2
+                            val curve = Path().apply {
+                                moveTo(from.x, from.y)
+                                cubicTo(bend, from.y, bend, to.y, to.x, to.y)
+                            }
+                            val open = index == branch.expanded
+                            drawPath(curve, if (open) active else line, style = Stroke(if (open) thick else thin))
                         }
-                        val open = index == branch.expanded
-                        drawPath(curve, if (open) active else line, style = Stroke((if (open) 2.5.dp else 1.5.dp).toPx()))
+                        shown.value[column].forEach { if (it != branch.expanded) connect(it) }
+                        // Drawn last, so that the way down stays on top.
+                        if (branch.expanded >= 0) connect(branch.expanded)
                     }
-                    shown.value[column].forEach { if (it != branch.expanded) connect(it) }
-                    // Drawn last, so that the way down stays on top.
-                    if (branch.expanded >= 0) connect(branch.expanded)
                 }
             }
 
             Box(
                 Modifier.fillMaxSize().pointerInput(tab) {
                     val velocity = VelocityTracker()
-                    detectDragGestures(
-                        onDragStart = {
-                            motion[0]?.cancel()
-                            velocity.resetTracking()
-                        },
-                        onDragEnd = {
-                            val speed = velocity.calculateVelocity()
-                            motion[0] = scope.launch {
-                                AnimationState(Offset.VectorConverter, tab.treeCamera, Offset(-speed.x, -speed.y))
-                                    .animateDecay(exponentialDecay(frictionMultiplier = 1.5f)) {
-                                        tab.treeCamera = limit(value)
+                    // Watched ahead of the cards, so that a drag or pinch is never taken as a tap.
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        motion[0]?.cancel()
+                        velocity.resetTracking()
+                        var travelled = Offset.Zero
+                        var moving = false
+                        var pinched = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            // Something above, such as a drag to the other pane, has the touch.
+                            if (event.changes.any { it.isConsumed }) break
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) {
+                                if (moving) event.changes.forEach { it.consume() }
+                                if (moving && !pinched) {
+                                    val speed = velocity.calculateVelocity()
+                                    val zoom = tab.treeZoom
+                                    motion[0] = scope.launch {
+                                        AnimationState(
+                                            Offset.VectorConverter,
+                                            tab.treeCamera,
+                                            Offset(-speed.x / zoom, -speed.y / zoom),
+                                        ).animateDecay(exponentialDecay(frictionMultiplier = 1.5f)) {
+                                            tab.treeCamera = limit(value, zoom)
+                                        }
                                     }
+                                }
+                                break
                             }
-                        },
-                    ) { change, amount ->
-                        change.consume()
-                        velocity.addPosition(change.uptimeMillis, change.position)
-                        tab.treeCamera = limit(tab.treeCamera - amount)
+                            val pan = event.calculatePan()
+                            val old = tab.treeZoom
+                            if (pressed.size > 1) {
+                                moving = true
+                                pinched = true
+                                val zoom = (old * event.calculateZoom()).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                val middle = event.calculateCentroid()
+                                if (middle != Offset.Unspecified) {
+                                    // What was between the fingers stays between them.
+                                    tab.treeCamera = limit(tab.treeCamera + (middle - pan) / old - middle / zoom, zoom)
+                                    tab.treeZoom = zoom
+                                }
+                            } else {
+                                travelled += pan
+                                if (travelled.getDistance() > viewConfiguration.touchSlop) moving = true
+                                if (moving) {
+                                    velocity.addPosition(pressed[0].uptimeMillis, pressed[0].position)
+                                    tab.treeCamera = limit(tab.treeCamera - pan / old, old)
+                                }
+                            }
+                            if (moving) event.changes.forEach { it.consume() }
+                        }
                     }
                 },
             ) {
@@ -252,9 +309,14 @@ fun TreeView(
                             val place = Modifier
                                 .absoluteOffset {
                                     IntOffset(
-                                        (column * columnStep - tab.treeCamera.x).roundToInt(),
-                                        (branch.top + index * rowStep - tab.treeCamera.y).roundToInt(),
+                                        ((column * columnStep - tab.treeCamera.x) * tab.treeZoom).roundToInt(),
+                                        ((branch.top + index * rowStep - tab.treeCamera.y) * tab.treeZoom).roundToInt(),
                                     )
+                                }
+                                .graphicsLayer {
+                                    scaleX = tab.treeZoom
+                                    scaleY = tab.treeZoom
+                                    transformOrigin = TransformOrigin(0f, 0f)
                                 }
                                 .size(with(density) { nodeWidth.toDp() }, with(density) { nodeHeight.toDp() })
                             Node(
