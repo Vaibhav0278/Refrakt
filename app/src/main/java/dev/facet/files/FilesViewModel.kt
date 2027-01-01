@@ -24,6 +24,7 @@ import dev.facet.files.ops.OperationType
 import dev.facet.files.storage.Capability
 import dev.facet.files.storage.Storage
 import dev.facet.files.storage.TrashedItem
+import dev.facet.files.term.Terminals
 import java.io.Closeable
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,7 @@ enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK
 sealed interface Overlay {
     data object Operations : Overlay
     data object Trash : Overlay
+    data object Terminal : Overlay
     data object Settings : Overlay
     data class Pdf(val entry: Entry) : Overlay
     data class Search(val root: String) : Overlay
@@ -173,6 +175,25 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         watchers.values.forEach { it.close() }
+    }
+
+    // Terminal
+
+    /** A new shell in [folder], or in the storage's top folder for null. */
+    fun openTerminal(context: Context, folder: String?) {
+        val location = folder ?: volumes.first().location
+        val directory = Storage.of(location).localFile(location)
+        if (directory == null) {
+            message = "The terminal cannot open this folder"
+            return
+        }
+        Terminals.open(context, directory.path)
+        overlay = Overlay.Terminal
+    }
+
+    /** Back to the shells already running, or a first one. */
+    fun showTerminal(context: Context) {
+        if (Terminals.shells.isEmpty()) openTerminal(context, null) else overlay = Overlay.Terminal
     }
 
     // Trash

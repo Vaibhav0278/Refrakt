@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -124,6 +125,7 @@ private data class Shortcut(
 fun HomeScreen(model: FilesViewModel) {
     val primary = model.volumes.first().location
     val haptics = rememberHaptics()
+    val context = LocalContext.current
     val storage = Storage.of(primary)
     // Only the standard folders that exist on this phone are shown.
     val present by produceState(emptySet<String>(), primary) {
@@ -145,6 +147,7 @@ fun HomeScreen(model: FilesViewModel) {
     val tools = listOf(
         Shortcut("Largest files", Icons.Rounded.DataUsage, Accent.pink) { model.overlay = Overlay.Largest(primary) },
         Shortcut("Search", Icons.Rounded.Search, Accent.blue) { model.overlay = Overlay.Search(primary) },
+        Shortcut("Terminal", Icons.Rounded.Terminal, Accent.teal) { model.showTerminal(context) },
         Shortcut("Trash", Icons.Rounded.Delete, Accent.red) { model.openTrash() },
     )
     val bookmarks = model.bookmarks.map { path ->

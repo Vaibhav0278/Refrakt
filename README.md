@@ -5,7 +5,7 @@ Its feature set is inspired by [Prism File Explorer](https://github.com/Raival-e
 the code is written from scratch (Prism is GPLv3 and none of it is used here).
 
 ## Features
-- Tabs, breadcrumbs, list, grid and branching tree views, image thumbnails, bookmarks
+- Tabs, breadcrumbs, list, grid and branching tree views, a terminal, image thumbnails, bookmarks
 - Sorting (name, size, date, type), hidden files toggle
 - Copy, move, delete, rename, create, with progress, cancel and conflict choices
 - Recursive search, largest-files finder, storage usage
@@ -72,3 +72,9 @@ operation queue, whose Rust engine currently works on paths only.
   before editing or sharing.
 - **Live updates** use `FileObserver`, which does not see every change (for example over USB/MTP),
   so Refresh and reload on return remain.
+
+## Terminal
+
+Runs Android's own shell and commands, offline; no packages can be installed. Scripts on
+shared storage run with `sh script.sh`. The terminal view and pseudo-terminal are
+[Termux's libraries](https://github.com/termux/termux-app), under Apache 2.0.

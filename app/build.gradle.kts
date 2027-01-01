@@ -60,6 +60,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
+    // The terminal's screen and pseudo-terminal, from Termux (Apache 2.0).
+    implementation("com.github.termux.termux-app:terminal-view:v0.118.3")
     // Reads the text and outline of PDFs; Android's own PdfRenderer only draws them.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")

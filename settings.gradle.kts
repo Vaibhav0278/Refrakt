@@ -10,6 +10,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Only for Termux's terminal libraries.
+        maven("https://jitpack.io") { content { includeGroup("com.github.termux.termux-app") } }
     }
 }
 rootProject.name = "refrakt"
