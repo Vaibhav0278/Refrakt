@@ -1,5 +1,9 @@
 package dev.facet.files.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -21,12 +25,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,7 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -52,15 +58,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.facet.files.Cell
 import dev.facet.files.FilesViewModel
-import dev.facet.files.PaneColumn
 import dev.facet.files.term.Terminals
 import kotlin.math.roundToInt
 
-private val WIDTHS = listOf(0.5f, 0.67f, 1f)
+private const val SCROLL_MILLIS = 350
 
 /**
- * Split view in the manner of niri: columns keep their width and sit on a strip
- * that scrolls sideways, so opening a pane never squeezes the others.
+ * Split view in the manner of niri: panes keep their size and sit on a strip that
+ * scrolls, sideways or up and down as chosen in Settings, so opening a pane never
+ * squeezes the others.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,62 +77,62 @@ fun PaneStrip(model: FilesViewModel, modifier: Modifier = Modifier) {
     }
     val drag = LocalDragAndDrop.current
     val density = LocalDensity.current
+    val stacked = model.splitStacked
     val scroll = rememberScrollState()
     var inTerminal by remember { mutableStateOf(false) }
     val typing = WindowInsets.isImeVisible
 
     BoxWithConstraints(modifier) {
-        val screen = maxWidth
-        // Upright, a column leaves a sliver of its neighbour in sight.
-        val usual = if (maxHeight > maxWidth) 0.9f else 0.5f
-        fun share(column: PaneColumn) = if (model.strip.size == 1) 1f else column.width ?: usual
-
-        // Brings the focused column into view, scrolling no further than needed.
+        val screen = if (stacked) maxHeight else maxWidth
         val focused = model.focused
-        val shares = model.strip.map(::share)
-        val at = model.strip.indexOfFirst { focused in it.cells }
-        LaunchedEffect(at, shares, screen) {
+        // Neighbours take the chosen share and the rest of it in turn, so any two fill the screen.
+        val shares = model.strip.mapIndexed { index, cell ->
+            when {
+                model.strip.size == 1 -> 1f
+                // With the keyboard up there is no height to share between stacked panes.
+                stacked && typing && cell == focused -> 1f
+                index % 2 == 0 -> model.splitRatio
+                else -> 1f - model.splitRatio
+            }
+        }
+
+        // Brings the focused pane into view, scrolling no further than needed.
+        val at = model.strip.indexOf(focused)
+        LaunchedEffect(at, shares, screen, stacked) {
             if (at < 0) return@LaunchedEffect
             // The strip has to be laid out before it can be scrolled along.
             withFrameNanos {}
             val view = with(density) { screen.toPx() }
-            val left = shares.take(at).sum() * view
-            val right = left + shares[at] * view
+            val start = shares.take(at).sum() * view
+            val end = start + shares[at] * view
             val target = when {
-                left < scroll.value -> left
-                right > scroll.value + view -> right - view
+                start < scroll.value -> start
+                end > scroll.value + view -> end - view
                 else -> return@LaunchedEffect
             }
-            scroll.animateScrollTo(target.roundToInt())
+            scroll.animateScrollTo(target.roundToInt(), tween(SCROLL_MILLIS, easing = FastOutSlowInEasing))
         }
 
-        val scroller = remember { DragScroller { scroll.scrollBy(it.x) } }
+        val scroller = remember(stacked) { DragScroller { scroll.scrollBy(if (stacked) it.y else it.x) } }
         DisposableEffect(drag, scroller) {
             drag?.scrollers?.add(scroller)
             onDispose { drag?.scrollers?.remove(scroller) }
         }
-        Row(
-            Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { scroller.coordinates = it }
-                .horizontalScroll(scroll, enabled = !inTerminal),
-        ) {
-            model.strip.forEach { column ->
-                key(column) {
-                    Column(Modifier.width(screen * share(column)).fillMaxHeight()) {
-                        column.cells.forEach { cell ->
-                            key(cell) {
-                                // With the keyboard up, the pane being used gets most of the room.
-                                val weight = if (typing && cell == focused) 3f else 1f
-                                PaneCell(model, column, cell, cell == focused, { inTerminal = it }, Modifier.weight(weight)) {
-                                    val next = WIDTHS.firstOrNull { it > share(column) + 0.01f } ?: WIDTHS.first()
-                                    column.width = next
-                                }
-                            }
-                        }
-                    }
+        val panes: @Composable () -> Unit = {
+            model.strip.forEachIndexed { index, cell ->
+                key(cell) {
+                    val size = screen * shares[index]
+                    val bounds =
+                        if (stacked) Modifier.fillMaxWidth().height(size) else Modifier.width(size).fillMaxHeight()
+                    PaneCell(model, cell, cell == focused, { inTerminal = it }, bounds)
                 }
             }
+        }
+        val strip = Modifier.fillMaxSize().onGloballyPositioned { scroller.coordinates = it }
+        if (stacked) {
+            Column(strip.verticalScroll(scroll, enabled = !inTerminal)) { panes() }
+        } else {
+            Row(strip.horizontalScroll(scroll, enabled = !inTerminal)) { panes() }
         }
     }
 }
@@ -134,18 +140,31 @@ fun PaneStrip(model: FilesViewModel, modifier: Modifier = Modifier) {
 @Composable
 private fun PaneCell(
     model: FilesViewModel,
-    column: PaneColumn,
     cell: Cell,
     focused: Boolean,
     onTouchingTerminal: (Boolean) -> Unit,
     modifier: Modifier,
-    resize: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val stacked = model.splitStacked
+    // The pane being left sinks back and the one touched comes forward.
+    val lift by animateFloatAsState(if (focused) 1f else 0f, tween(SCROLL_MILLIS), label = "pane focus")
+    val outline by animateColorAsState(
+        if (focused) colors.primary else colors.outlineVariant, tween(SCROLL_MILLIS), label = "pane outline",
+    )
+    val header by animateColorAsState(
+        if (focused) colors.primaryContainer else colors.primaryContainer.copy(alpha = 0f),
+        tween(SCROLL_MILLIS),
+        label = "pane header",
+    )
     Column(
         modifier
-            .fillMaxWidth()
-            .border(1.dp, if (focused) colors.primary else colors.outlineVariant)
+            .graphicsLayer {
+                scaleX = 0.97f + 0.03f * lift
+                scaleY = scaleX
+                alpha = 0.75f + 0.25f * lift
+            }
+            .border(1.dp, outline)
             // Touching a pane focuses it, before the touch is handled.
             .pointerInput(cell) {
                 awaitEachGesture {
@@ -160,7 +179,7 @@ private fun PaneCell(
     ) {
         // Swiping along this bar always moves the strip, whatever the pane below does with touches.
         Row(
-            Modifier.fillMaxWidth().height(34.dp).background(if (focused) colors.primaryContainer else Color.Transparent),
+            Modifier.fillMaxWidth().height(34.dp).background(header),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -177,13 +196,16 @@ private fun PaneCell(
                 HeaderButton(Icons.Rounded.ContentPaste, "Paste") { Terminals.paste(cell.shell.session) }
             }
             if (model.strip.size > 1) {
-                if (model.strip.first() !== column) {
-                    HeaderButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Move left") { model.move(cell, -1) }
+                if (model.strip.first() != cell) {
+                    val icon =
+                        if (stacked) Icons.Rounded.KeyboardArrowUp else Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+                    HeaderButton(icon, if (stacked) "Move up" else "Move left") { model.move(cell, -1) }
                 }
-                if (model.strip.last() !== column) {
-                    HeaderButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Move right") { model.move(cell, 1) }
+                if (model.strip.last() != cell) {
+                    val icon =
+                        if (stacked) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                    HeaderButton(icon, if (stacked) "Move down" else "Move right") { model.move(cell, 1) }
                 }
-                HeaderButton(Icons.Rounded.SwapHoriz, "Change width", resize)
             }
             // The toolbar needs one files pane to act on.
             if (cell is Cell.Terminal || model.panes.size > 1) {

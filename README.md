@@ -17,7 +17,8 @@ the code is written from scratch (Prism is GPLv3 and none of it is used here).
 - Image gallery: swipe, pinch and double-tap zoom, EXIF details, slideshow
 - PDF viewer: page thumbnails, bookmarks and table of contents, search, text selection
 - Text editor (files up to 1 MB): line numbers, syntax colours, find and replace, encodings
-- Split view: separate sorting, drag and drop to copy or move, folder comparison with a preview before
+- Split view: panes on a scrolling strip, side by side or top and bottom in a chosen ratio (Settings);
+  separate sorting, drag and drop to copy or move, folder comparison with a preview before
   copying missing or changed files (nothing is deleted; replaced files go to Trash)
 - Open with and share
 - Batch rename (numbering, find and replace, prefix and suffix)

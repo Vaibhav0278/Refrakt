@@ -25,7 +25,6 @@ object Terminals : TerminalSessionClient {
     /** The views showing shells at the moment. */
     val views = HashMap<TerminalSession, TerminalView>()
     private var app: Context? = null
-    private var next = 1
 
     /** Starts the phone's own shell in [folder]. */
     fun open(context: Context, folder: String): Shell {
@@ -46,7 +45,9 @@ object Terminals : TerminalSessionClient {
             HISTORY_ROWS,
             this,
         )
-        val shell = Shell(next++, session)
+        // The lowest number not in use, so that they start again once the shells are closed.
+        val number = generateSequence(1) { it + 1 }.first { n -> shells.none { it.number == n } }
+        val shell = Shell(number, session)
         shells.add(shell)
         return shell
     }

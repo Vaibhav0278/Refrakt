@@ -7,7 +7,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalDensity
 import dev.facet.files.storage.Storage
 import android.app.Activity
-import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,7 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -151,8 +149,7 @@ private fun Browser(model: FilesViewModel) {
     }
 
     // Upright there is more room below than beside.
-    val upright = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
-    val hasTerminal = model.strip.any { column -> column.cells.any { it is Cell.Terminal } }
+    val hasTerminal = model.strip.any { it is Cell.Terminal }
 
     BackHandler {
         when {
@@ -226,8 +223,7 @@ private fun Browser(model: FilesViewModel) {
                             OverflowMenu(
                                 buildList<Pair<String, () -> Unit>> {
                                     add("New tab" to model::newTab)
-                                    add("Split right" to { model.split(down = false) })
-                                    add("Split down" to { model.split(down = true) })
+                                    add((if (model.strip.isEmpty()) "Split view" else "Add pane") to model::split)
                                     if (model.strip.isNotEmpty()) add("Exit split view" to model::unsplit)
                                     if (path != null && hasTerminal) add("New file or folder" to { dialog = BrowserDialog.Create })
                                     val sides = model.panes.mapNotNull { it.path }
@@ -238,13 +234,13 @@ private fun Browser(model: FilesViewModel) {
                                     if (path != null) {
                                         add("Home" to model::goHome)
                                         add("Refresh" to { model.load(tab) })
-                                        add("Open terminal here" to { model.openTerminal(context, path, upright) })
+                                        add("Open terminal here" to { model.openTerminal(context, path) })
                                         add((if (path in model.bookmarks) "Remove bookmark" else "Bookmark folder") to {
                                             model.toggleBookmark(path)
                                         })
                                     }
                                     add((if (model.showHidden) "Hide hidden files" else "Show hidden files") to model::toggleHidden)
-                                    add("Terminal" to { model.showTerminal(context, upright) })
+                                    add("Terminal" to { model.showTerminal(context) })
                                     add("Trash" to model::openTrash)
                                     add("File operations" to { model.overlay = Overlay.Operations })
                                     add("Settings" to { model.overlay = Overlay.Settings })
@@ -359,7 +355,6 @@ private fun SelectionBar(
 ) {
     val tab = model.tab
     val context = LocalContext.current
-    val upright = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val selected = tab.entries.filter { it.path in tab.selection }
     val paths = selected.map { it.path }
     fun take(moving: Boolean) {
@@ -388,7 +383,7 @@ private fun SelectionBar(
                         if (one.isDir) {
                             add("Open terminal here" to {
                                 tab.selection = emptySet()
-                                model.openTerminal(context, one.path, upright)
+                                model.openTerminal(context, one.path)
                             })
                             add((if (one.path in model.bookmarks) "Remove bookmark" else "Bookmark") to {
                                 model.toggleBookmark(one.path)

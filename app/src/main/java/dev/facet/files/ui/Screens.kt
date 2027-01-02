@@ -3,7 +3,6 @@
 package dev.facet.files.ui
 
 import android.graphics.Bitmap
-import android.content.res.Configuration
 import android.os.Environment
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -149,7 +148,7 @@ fun HomeScreen(model: FilesViewModel) {
         Shortcut("Largest files", Icons.Rounded.DataUsage, Accent.pink) { model.overlay = Overlay.Largest(primary) },
         Shortcut("Search", Icons.Rounded.Search, Accent.blue) { model.overlay = Overlay.Search(primary) },
         Shortcut("Terminal", Icons.Rounded.Terminal, Accent.teal) {
-            model.showTerminal(context, context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
+            model.showTerminal(context)
         },
         Shortcut("Trash", Icons.Rounded.Delete, Accent.red) { model.openTrash() },
     )

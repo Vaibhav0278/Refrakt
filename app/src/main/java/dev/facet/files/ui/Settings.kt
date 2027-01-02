@@ -26,7 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import dev.facet.files.FilesViewModel
+import dev.facet.files.SPLIT_RATIOS
 import dev.facet.files.ThemeMode
 
 @Composable
@@ -68,6 +70,29 @@ fun SettingsScreen(model: FilesViewModel) {
             Toggle("Show hidden files", model.showHidden) { model.toggleHidden() }
             Toggle("Show folders and files as a grid", model.grid) { model.toggleGrid() }
             Toggle("Show home screen as a grid", model.homeGrid) { model.toggleHomeGrid() }
+
+            Header("Split view")
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(false to "Side by side", true to "Top and bottom").forEach { (stacked, label) ->
+                    FilterChip(
+                        selected = model.splitStacked == stacked,
+                        onClick = {
+                            haptics.tap()
+                            model.chooseSplitDirection(stacked)
+                        },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            val first = (model.splitRatio * 100).roundToInt()
+            Text("Pane sizes  $first : ${100 - first}", Modifier.padding(start = 16.dp, top = 8.dp))
+            Slider(
+                value = model.splitRatio,
+                onValueChange = model::chooseSplitRatio,
+                valueRange = SPLIT_RATIOS,
+                steps = 7,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
 
             Header("Feedback")
             Toggle("Vibrate on touch and actions", model.hapticsEnabled) { model.toggleHaptics() }

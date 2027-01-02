@@ -97,10 +97,10 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     val tabs = mutableStateListOf(newBlankTab(0))
     var current by mutableStateOf(0)
     val tab: Tab get() = tabs[current.coerceIn(tabs.indices)]
-    /** The columns of a split screen, left to right; empty when not split. */
-    val strip = mutableStateListOf<PaneColumn>()
+    /** The panes of a split screen in order; empty when not split. */
+    val strip = mutableStateListOf<Cell>()
     /** The tabs in the split screen, in screen order; empty when not split. */
-    val panes: List<Tab> get() = strip.flatMap { it.cells }.filterIsInstance<Cell.Files>().map { it.tab }
+    val panes: List<Tab> get() = strip.filterIsInstance<Cell.Files>().map { it.tab }
     /** The terminal being typed in, if one is. [tab] stays the files pane the toolbar acts on. */
     var focusedShell by mutableStateOf<Shell?>(null)
     val focused: Cell get() = focusedShell?.let { Cell.Terminal(it) } ?: Cell.Files(tab)
@@ -184,29 +184,29 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     // Terminal
 
     /** A new shell in [folder], or in the storage's top folder for null, in its own pane. */
-    fun openTerminal(context: Context, folder: String?, down: Boolean) {
+    fun openTerminal(context: Context, folder: String?) {
         val location = folder ?: volumes.first().location
         val directory = Storage.of(location).localFile(location)
         if (directory == null) {
             message = "The terminal cannot open this folder"
             return
         }
-        showShell(Terminals.open(context, directory.path), down)
+        showShell(Terminals.open(context, directory.path))
     }
 
     /** Goes to a terminal already open, or else starts one. */
-    fun showTerminal(context: Context, down: Boolean) {
-        val shell = Terminals.shells.firstOrNull { columnOf(Cell.Terminal(it)) >= 0 } ?: Terminals.shells.firstOrNull()
+    fun showTerminal(context: Context) {
+        val shell = Terminals.shells.firstOrNull { Cell.Terminal(it) in strip } ?: Terminals.shells.firstOrNull()
         when {
-            shell == null -> openTerminal(context, tab.path, down)
-            columnOf(Cell.Terminal(shell)) >= 0 -> focus(shell)
-            else -> showShell(shell, down)
+            shell == null -> openTerminal(context, tab.path)
+            Cell.Terminal(shell) in strip -> focus(shell)
+            else -> showShell(shell)
         }
     }
 
-    private fun showShell(shell: Shell, down: Boolean) {
+    private fun showShell(shell: Shell) {
         overlay = null
-        place(Cell.Terminal(shell), down)
+        place(Cell.Terminal(shell))
         focus(shell)
     }
 
@@ -214,8 +214,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     private fun watchShells() {
         viewModelScope.launch {
             snapshotFlow { Terminals.shells.toList() }.collect { alive ->
-                strip.flatMap { it.cells }
-                    .filter { it is Cell.Terminal && it.shell !in alive }
+                strip.filter { it is Cell.Terminal && it.shell !in alive }
                     .forEach(::remove)
             }
         }
@@ -370,30 +369,26 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         focusedShell = null
     }
 
-    private fun columnOf(cell: Cell) = strip.indexOfFirst { cell in it.cells }
-
     private fun replace(old: Cell, new: Cell) {
-        val column = strip.getOrNull(columnOf(old)) ?: return
-        column.cells[column.cells.indexOf(old)] = new
+        val at = strip.indexOf(old)
+        if (at >= 0) strip[at] = new
     }
 
-    /** Puts [cell] below the focused pane, or in a new column to its right. */
-    private fun place(cell: Cell, down: Boolean) {
-        if (strip.isEmpty()) strip.add(PaneColumn(Cell.Files(tab)))
-        val at = columnOf(focused).takeIf { it >= 0 } ?: strip.lastIndex
-        val column = strip[at]
-        if (down && column.cells.size < MAX_STACK) column.cells.add(column.cells.indexOf(focused) + 1, cell)
-        else strip.add(at + 1, PaneColumn(cell))
+    /** Puts [cell] in a new pane after the focused one. */
+    private fun place(cell: Cell) {
+        if (strip.isEmpty()) strip.add(Cell.Files(tab))
+        val at = strip.indexOf(focused).takeIf { it >= 0 } ?: strip.lastIndex
+        strip.add(at + 1, cell)
     }
 
-    /** A second look at the current folder, beside or below it. */
-    fun split(down: Boolean) {
+    /** A second look at the current folder, in a pane of its own. */
+    fun split() {
         val first = tab
         val second = Tab(nextTab++, first.sortKey, first.ascending)
         second.path = first.path
         tabs.add(second)
         load(second)
-        place(Cell.Files(second), down)
+        place(Cell.Files(second))
         focus(second)
     }
 
@@ -404,13 +399,10 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun remove(cell: Cell) {
-        val at = columnOf(cell)
-        if (at < 0) return
-        strip[at].cells.remove(cell)
-        if (strip[at].cells.isEmpty()) strip.removeAt(at)
+        if (!strip.remove(cell)) return
         if (cell == focusedShell?.let { Cell.Terminal(it) }) focusedShell = null
         // One files pane by itself is not a split.
-        val left = strip.singleOrNull()?.cells?.singleOrNull()
+        val left = strip.singleOrNull()
         if (left is Cell.Files) {
             current = tabs.indexOf(left.tab).coerceAtLeast(0)
             strip.clear()
@@ -427,9 +419,9 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Moves the pane's column one place left or right. */
+    /** Moves the pane one place back or forward along the strip. */
     fun move(cell: Cell, by: Int) {
-        val at = columnOf(cell)
+        val at = strip.indexOf(cell)
         val to = at + by
         if (at < 0 || to !in strip.indices) return
         strip.add(to, strip.removeAt(at))
@@ -448,7 +440,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         var next = if (removed === focused) tabs[(index - 1).coerceAtLeast(0)] else focused
         current = tabs.indexOf(next)
         val cell = Cell.Files(removed)
-        if (columnOf(cell) < 0) return
+        if (cell !in strip) return
         val other = panes.firstOrNull { it !== removed }
         if (other == null) {
             // The only files pane: another tab takes its place.
@@ -520,6 +512,23 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
             if (pages.isEmpty()) remove("pdfMarks:$path")
             else putStringSet("pdfMarks:$path", pages.mapTo(HashSet()) { it.toString() })
         }.apply()
+    }
+
+    /** Whether panes sit one above another rather than side by side. */
+    var splitStacked by mutableStateOf(prefs.getBoolean("splitStacked", false))
+        private set
+    /** The first of two panes' share of the screen; the second has the rest. */
+    var splitRatio by mutableStateOf(prefs.getFloat("splitRatio", 0.5f).coerceIn(SPLIT_RATIOS))
+        private set
+
+    fun chooseSplitDirection(stacked: Boolean) {
+        splitStacked = stacked
+        prefs.edit().putBoolean("splitStacked", stacked).apply()
+    }
+
+    fun chooseSplitRatio(ratio: Float) {
+        splitRatio = ratio.coerceIn(SPLIT_RATIOS)
+        prefs.edit().putFloat("splitRatio", splitRatio).apply()
     }
 
     fun toggleHidden() {
