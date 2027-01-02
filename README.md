@@ -77,5 +77,7 @@ operation queue, whose Rust engine currently works on paths only.
 ## Terminal
 
 Runs Android's own shell and commands, offline; no packages can be installed. Scripts on
-shared storage run with `sh script.sh`. The terminal view and pseudo-terminal are
+shared storage run with `sh script.sh`. Shells keep running while you browse, and "Terminal"
+brings them back. Android may end the app in the background, which ends its shells and any
+command running in them; they are not restored. The terminal view and pseudo-terminal are
 [Termux's libraries](https://github.com/termux/termux-app), under Apache 2.0.

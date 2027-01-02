@@ -67,15 +67,17 @@ import androidx.compose.ui.unit.dp
 import dev.facet.files.FilesViewModel
 import dev.facet.files.Tab
 import dev.facet.files.core.Entry
-import dev.facet.files.core.SortKey
 import dev.facet.files.core.formatSize
 import dev.facet.files.storage.Storage
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** How many rows of a branch are centered on its folder; longer ones run downwards. */
 private const val CENTERED_ROWS = 6
@@ -106,13 +108,21 @@ fun TreeView(
 
     // Folders above the current one are listed here; the tab lists the current one.
     LaunchedEffect(tab, chain, tab.sortKey, tab.ascending, model.showHidden, model.revision) {
-        chain.dropLast(1).forEach { folder ->
-            tab.branches[folder] = try {
-                Storage.of(folder).list(folder, tab.sortKey, tab.ascending, model.showHidden)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                emptyList()
+        // All at once, so that one slow folder does not hold up the others.
+        coroutineScope {
+            chain.dropLast(1).forEach { folder ->
+                launch {
+                    try {
+                        tab.branches[folder] =
+                            Storage.of(folder).list(folder, tab.sortKey, tab.ascending, model.showHidden)
+                        tab.unreadable.remove(folder)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        tab.branches[folder] = emptyList()
+                        tab.unreadable[folder] = true
+                    }
+                }
             }
         }
     }
@@ -335,6 +345,7 @@ fun TreeView(
                                 .size(with(density) { nodeWidth.toDp() }, with(density) { nodeHeight.toDp() })
                             Node(
                                 model = model,
+                                tab = tab,
                                 entry = entry,
                                 isVolume = column == 0,
                                 expanded = column == 0 || index == branch.expanded,
@@ -356,6 +367,7 @@ fun TreeView(
 @Composable
 private fun Node(
     model: FilesViewModel,
+    tab: Tab,
     entry: Entry,
     isVolume: Boolean,
     expanded: Boolean,
@@ -366,28 +378,35 @@ private fun Node(
     onLongClick: () -> Unit,
 ) {
     val context = LocalContext.current
+    val known = "${entry.path}\n${entry.modified}\n${model.showHidden}\n${model.revision}"
     val detail by produceState(
-        if (entry.isDir) "" else formatSize(entry.size),
-        entry.path, entry.size, entry.modified, model.showHidden, model.revision,
+        if (entry.isDir) tab.details[known].orEmpty() else formatSize(entry.size),
+        entry.path, entry.size, known,
     ) {
         if (!entry.isDir) {
             value = formatSize(entry.size)
             return@produceState
         }
+        tab.details[known]?.let {
+            value = it
+            return@produceState
+        }
         val storage = Storage.of(entry.path)
         value = try {
-            if (isVolume) {
-                storage.space(entry.path)?.let { formatSize(it.total) }.orEmpty()
-            } else if (storage.isRestricted(context, entry.path)) {
+            val found = if (isVolume) {
+                withContext(Dispatchers.IO) { storage.space(entry.path) }?.let { formatSize(it.total) }.orEmpty()
+            } else if (withContext(Dispatchers.IO) { storage.isRestricted(context, entry.path) }) {
                 "Restricted"
             } else {
-                val count = storage.list(entry.path, SortKey.NAME, true, model.showHidden).size
+                val count = storage.count(entry.path, model.showHidden)
                 if (count == 1) "1 item" else "$count items"
             }
+            found.also { tab.details[known] = it }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "Folder"
+            // Not kept, so that it is tried again.
+            "Can't read"
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -418,7 +437,12 @@ private fun Node(
             }
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(entry.label, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1)
+                Text(
+                    if (entry.path in tab.unreadable) "Can't read" else detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                )
             }
             if (entry.isDir) {
                 Icon(

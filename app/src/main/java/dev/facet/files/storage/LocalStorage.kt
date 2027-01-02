@@ -18,6 +18,7 @@ import dev.facet.files.core.withJob
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +74,16 @@ object LocalStorage : StorageProvider {
 
     override suspend fun list(folder: String, sort: SortKey, ascending: Boolean, hidden: Boolean) =
         io { decodeEntries(Native.list(folder, sort.ordinal, ascending, hidden)) }
+
+    override suspend fun count(folder: String, hidden: Boolean) = io {
+        // java.io cannot name some folders; those are listed in full instead.
+        if (folder.hasUnusualBytes()) {
+            decodeEntries(Native.list(folder, SortKey.NAME.ordinal, true, hidden)).size
+        } else {
+            val names = File(folder).list() ?: throw IOException("Cannot read this folder")
+            names.count { hidden || !it.startsWith(".") }
+        }
+    }
 
     /** java.io cannot name these, so look in the parent's listing. */
     private fun listed(location: String): Entry? {

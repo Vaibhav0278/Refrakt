@@ -52,6 +52,10 @@ class Tab(val id: Int, sort: SortKey, ascendingSort: Boolean) {
     val history = HashMap<String, LazyGridState>()
     /** Tree view: listings of expanded folders, where it is scrolled to, and what it last moved to. */
     val branches = mutableStateMapOf<String, List<Entry>>()
+    /** Tree view: folders on the way down that could not be listed. */
+    val unreadable = mutableStateMapOf<String, Boolean>()
+    /** Tree view: what folder cards say, kept so that scrolling does not count again. */
+    val details = HashMap<String, String>()
     var treeCamera by mutableStateOf(Offset.Zero)
     var treeZoom by mutableStateOf(1f)
     var treeFocus: String? = null
@@ -188,19 +192,20 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         val location = folder ?: volumes.first().location
         val directory = Storage.of(location).localFile(location)
         if (directory == null) {
-            message = "The terminal cannot open this folder"
+            message = "The terminal cannot open this folder: it has no path a shell can use"
             return
         }
         showShell(Terminals.open(context, directory.path))
     }
 
-    /** Goes to a terminal already open, or else starts one. */
+    /** Brings back any terminals not on screen, goes to one already there, or else starts one. */
     fun showTerminal(context: Context) {
-        val shell = Terminals.shells.firstOrNull { Cell.Terminal(it) in strip } ?: Terminals.shells.firstOrNull()
+        val away = Terminals.shells.filter { Cell.Terminal(it) !in strip }
+        val first = Terminals.shells.firstOrNull()
         when {
-            shell == null -> openTerminal(context, tab.path)
-            Cell.Terminal(shell) in strip -> focus(shell)
-            else -> showShell(shell)
+            first == null -> openTerminal(context, tab.path)
+            away.isEmpty() -> focus(first)
+            else -> away.forEach(::showShell)
         }
     }
 
@@ -478,7 +483,10 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() {
         reloadVolumes()
         revision++
-        tabs.forEach { load(it) }
+        tabs.forEach {
+            it.details.clear()
+            load(it)
+        }
     }
 
     // Preferences

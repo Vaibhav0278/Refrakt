@@ -18,7 +18,9 @@ private const val HISTORY_ROWS = 2000
 
 /**
  * The open shells. They belong to the process rather than a screen, so that they
- * keep running while files are browsed. Used from the main thread only.
+ * keep running while files are browsed, across rotation, and after the screen is
+ * closed for as long as Android keeps the process. Nothing about them is saved:
+ * when the process goes, so do they. Used from the main thread only.
  */
 object Terminals : TerminalSessionClient {
     val shells = mutableStateListOf<Shell>()

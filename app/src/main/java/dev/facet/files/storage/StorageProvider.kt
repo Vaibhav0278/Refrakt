@@ -65,6 +65,8 @@ interface StorageProvider {
     fun isRestricted(context: Context, location: String): Boolean
 
     suspend fun list(folder: String, sort: SortKey, ascending: Boolean, hidden: Boolean): List<Entry>
+    /** How many items [folder] holds, without reading anything about each of them. */
+    suspend fun count(folder: String, hidden: Boolean): Int
     suspend fun exists(location: String): Boolean
     suspend fun isFolder(location: String): Boolean
     /** Matches arrive as they are found. Cancelling the collector stops the search. */
