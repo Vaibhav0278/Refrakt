@@ -4,10 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.util.Log
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -25,14 +22,13 @@ private const val HISTORY_ROWS = 2000
  */
 object Terminals : TerminalSessionClient {
     val shells = mutableStateListOf<Shell>()
-    var current by mutableStateOf<Shell?>(null)
-    /** The view on screen, if the terminal is showing. */
-    var view: TerminalView? = null
+    /** The views showing shells at the moment. */
+    val views = HashMap<TerminalSession, TerminalView>()
     private var app: Context? = null
     private var next = 1
 
     /** Starts the phone's own shell in [folder]. */
-    fun open(context: Context, folder: String) {
+    fun open(context: Context, folder: String): Shell {
         app = context.applicationContext
         val home = File(context.filesDir, "home").apply { mkdirs() }
         val environment = HashMap(System.getenv()).apply {
@@ -52,7 +48,7 @@ object Terminals : TerminalSessionClient {
         )
         val shell = Shell(next++, session)
         shells.add(shell)
-        current = shell
+        return shell
     }
 
     fun close(shell: Shell) {
@@ -62,20 +58,18 @@ object Terminals : TerminalSessionClient {
     }
 
     private fun remove(session: TerminalSession) {
-        val index = shells.indexOfFirst { it.session === session }
-        if (index < 0) return
-        val removed = shells.removeAt(index)
-        if (current === removed) current = shells.getOrNull(index.coerceAtMost(shells.lastIndex))
+        views.remove(session)
+        shells.removeAll { it.session === session }
     }
 
-    fun paste() {
+    fun paste(session: TerminalSession) {
         val clipboard = app?.getSystemService(ClipboardManager::class.java) ?: return
         val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(app) ?: return
-        current?.session?.emulator?.paste(text.toString())
+        session.emulator?.paste(text.toString())
     }
 
     override fun onTextChanged(changedSession: TerminalSession) {
-        view?.let { if (it.currentSession === changedSession) it.onScreenUpdated() }
+        views[changedSession]?.onScreenUpdated()
     }
 
     override fun onTitleChanged(changedSession: TerminalSession) = Unit
@@ -87,11 +81,11 @@ object Terminals : TerminalSessionClient {
         app?.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
     }
 
-    override fun onPasteTextFromClipboard(session: TerminalSession) = paste()
+    override fun onPasteTextFromClipboard(session: TerminalSession) = paste(session)
 
     override fun onBell(session: TerminalSession) = Unit
     override fun onColorsChanged(session: TerminalSession) {
-        view?.invalidate()
+        views[session]?.invalidate()
     }
 
     override fun onTerminalCursorStateChange(state: Boolean) = Unit

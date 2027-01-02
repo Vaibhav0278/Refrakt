@@ -7,13 +7,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalDensity
 import dev.facet.files.storage.Storage
 import android.app.Activity
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -43,7 +44,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +53,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,9 +63,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.facet.files.Cell
 import dev.facet.files.Clipboard
 import dev.facet.files.FilesViewModel
 import dev.facet.files.Overlay
@@ -119,7 +120,6 @@ fun FacetApp(model: FilesViewModel) {
             Overlay.Settings -> SettingsScreen(model)
             Overlay.Operations -> OperationsScreen { model.overlay = null }
             Overlay.Trash -> TrashScreen(model)
-            Overlay.Terminal -> TerminalScreen(model)
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
     }
@@ -150,8 +150,13 @@ private fun Browser(model: FilesViewModel) {
         }
     }
 
+    // Upright there is more room below than beside.
+    val upright = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
+    val hasTerminal = model.strip.any { column -> column.cells.any { it is Cell.Terminal } }
+
     BackHandler {
         when {
+            model.focusedShell != null -> model.focusedShell = null
             selecting -> tab.selection = emptySet()
             path != null -> model.up()
             // Keep the ViewModel (and any running copy) alive.
@@ -221,7 +226,10 @@ private fun Browser(model: FilesViewModel) {
                             OverflowMenu(
                                 buildList<Pair<String, () -> Unit>> {
                                     add("New tab" to model::newTab)
-                                    add((if (model.panes.isEmpty()) "Split view" else "Exit split view") to model::toggleSplit)
+                                    add("Split right" to { model.split(down = false) })
+                                    add("Split down" to { model.split(down = true) })
+                                    if (model.strip.isNotEmpty()) add("Exit split view" to model::unsplit)
+                                    if (path != null && hasTerminal) add("New file or folder" to { dialog = BrowserDialog.Create })
                                     val sides = model.panes.mapNotNull { it.path }
                                     if (sides.size == 2 && sides[0] != sides[1]) {
                                         add("Compare panes" to { model.overlay = Overlay.Compare(sides[0], sides[1]) })
@@ -230,13 +238,13 @@ private fun Browser(model: FilesViewModel) {
                                     if (path != null) {
                                         add("Home" to model::goHome)
                                         add("Refresh" to { model.load(tab) })
-                                        add("Open terminal here" to { model.openTerminal(context, path) })
+                                        add("Open terminal here" to { model.openTerminal(context, path, upright) })
                                         add((if (path in model.bookmarks) "Remove bookmark" else "Bookmark folder") to {
                                             model.toggleBookmark(path)
                                         })
                                     }
                                     add((if (model.showHidden) "Hide hidden files" else "Show hidden files") to model::toggleHidden)
-                                    add("Terminal" to { model.showTerminal(context) })
+                                    add("Terminal" to { model.showTerminal(context, upright) })
                                     add("Trash" to model::openTrash)
                                     add("File operations" to { model.overlay = Overlay.Operations })
                                     add("Settings" to { model.overlay = Overlay.Settings })
@@ -265,7 +273,8 @@ private fun Browser(model: FilesViewModel) {
             }
         },
         floatingActionButton = {
-            if (path != null && !selecting) {
+            // It would cover the terminal's keys; the menu has it then.
+            if (path != null && !selecting && !hasTerminal) {
                 FloatingActionButton(onClick = {
                     haptics.tap()
                     dialog = BrowserDialog.Create
@@ -275,23 +284,11 @@ private fun Browser(model: FilesViewModel) {
             }
         },
     ) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-            val panes = model.panes
-            when {
-                panes.isEmpty() -> key(tab.id) { Pane(model, tab, Modifier.fillMaxSize()) }
-                // Side by side when wide, one above the other on an upright phone.
-                maxWidth > maxHeight -> Row(Modifier.fillMaxSize()) {
-                    key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxHeight()) }
-                    VerticalDivider()
-                    key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxHeight()) }
-                }
-                else -> Column(Modifier.fillMaxSize()) {
-                    key(panes[0].id) { Pane(model, panes[0], Modifier.weight(1f).fillMaxWidth()) }
-                    HorizontalDivider(thickness = 3.dp)
-                    key(panes[1].id) { Pane(model, panes[1], Modifier.weight(1f).fillMaxWidth()) }
-                }
-            }
-        }
+        PaneStrip(
+            model,
+            // Keeps the terminal above the keyboard.
+            Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
+        )
     }
     DragLabel(drag) { folderTitle(model, it) }
     }
@@ -362,6 +359,7 @@ private fun SelectionBar(
 ) {
     val tab = model.tab
     val context = LocalContext.current
+    val upright = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val selected = tab.entries.filter { it.path in tab.selection }
     val paths = selected.map { it.path }
     fun take(moving: Boolean) {
@@ -390,7 +388,7 @@ private fun SelectionBar(
                         if (one.isDir) {
                             add("Open terminal here" to {
                                 tab.selection = emptySet()
-                                model.openTerminal(context, one.path)
+                                model.openTerminal(context, one.path, upright)
                             })
                             add((if (one.path in model.bookmarks) "Remove bookmark" else "Bookmark") to {
                                 model.toggleBookmark(one.path)

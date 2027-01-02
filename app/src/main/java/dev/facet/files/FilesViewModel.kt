@@ -24,6 +24,7 @@ import dev.facet.files.ops.OperationType
 import dev.facet.files.storage.Capability
 import dev.facet.files.storage.Storage
 import dev.facet.files.storage.TrashedItem
+import dev.facet.files.term.Shell
 import dev.facet.files.term.Terminals
 import java.io.Closeable
 import kotlin.coroutines.cancellation.CancellationException
@@ -64,7 +65,6 @@ enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK
 sealed interface Overlay {
     data object Operations : Overlay
     data object Trash : Overlay
-    data object Terminal : Overlay
     data object Settings : Overlay
     data class Pdf(val entry: Entry) : Overlay
     data class Search(val root: String) : Overlay
@@ -97,9 +97,13 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     val tabs = mutableStateListOf(newBlankTab(0))
     var current by mutableStateOf(0)
     val tab: Tab get() = tabs[current.coerceIn(tabs.indices)]
-    /** The two tabs on screen in split view, in screen order; empty otherwise. */
-    var panes by mutableStateOf<List<Tab>>(emptyList())
-        private set
+    /** The columns of a split screen, left to right; empty when not split. */
+    val strip = mutableStateListOf<PaneColumn>()
+    /** The tabs in the split screen, in screen order; empty when not split. */
+    val panes: List<Tab> get() = strip.flatMap { it.cells }.filterIsInstance<Cell.Files>().map { it.tab }
+    /** The terminal being typed in, if one is. [tab] stays the files pane the toolbar acts on. */
+    var focusedShell by mutableStateOf<Shell?>(null)
+    val focused: Cell get() = focusedShell?.let { Cell.Terminal(it) } ?: Cell.Files(tab)
 
     var showHidden by mutableStateOf(prefs.getBoolean("hidden", false))
         private set
@@ -179,21 +183,42 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     // Terminal
 
-    /** A new shell in [folder], or in the storage's top folder for null. */
-    fun openTerminal(context: Context, folder: String?) {
+    /** A new shell in [folder], or in the storage's top folder for null, in its own pane. */
+    fun openTerminal(context: Context, folder: String?, down: Boolean) {
         val location = folder ?: volumes.first().location
         val directory = Storage.of(location).localFile(location)
         if (directory == null) {
             message = "The terminal cannot open this folder"
             return
         }
-        Terminals.open(context, directory.path)
-        overlay = Overlay.Terminal
+        showShell(Terminals.open(context, directory.path), down)
     }
 
-    /** Back to the shells already running, or a first one. */
-    fun showTerminal(context: Context) {
-        if (Terminals.shells.isEmpty()) openTerminal(context, null) else overlay = Overlay.Terminal
+    /** Goes to a terminal already open, or else starts one. */
+    fun showTerminal(context: Context, down: Boolean) {
+        val shell = Terminals.shells.firstOrNull { columnOf(Cell.Terminal(it)) >= 0 } ?: Terminals.shells.firstOrNull()
+        when {
+            shell == null -> openTerminal(context, tab.path, down)
+            columnOf(Cell.Terminal(shell)) >= 0 -> focus(shell)
+            else -> showShell(shell, down)
+        }
+    }
+
+    private fun showShell(shell: Shell, down: Boolean) {
+        overlay = null
+        place(Cell.Terminal(shell), down)
+        focus(shell)
+    }
+
+    /** Typing "exit" takes a terminal's pane with it. */
+    private fun watchShells() {
+        viewModelScope.launch {
+            snapshotFlow { Terminals.shells.toList() }.collect { alive ->
+                strip.flatMap { it.cells }
+                    .filter { it is Cell.Terminal && it.shell !in alive }
+                    .forEach(::remove)
+            }
+        }
     }
 
     // Trash
@@ -330,30 +355,84 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     fun focus(tab: Tab) {
         val index = tabs.indexOf(tab)
         if (index >= 0) current = index
+        focusedShell = null
+    }
+
+    fun focus(shell: Shell) {
+        focusedShell = shell
     }
 
     /** In split view, a tab that is not on screen takes the current pane's place. */
     fun selectTab(index: Int) {
         val chosen = tabs[index]
-        if (panes.isNotEmpty() && chosen !in panes) {
-            val focused = tab
-            panes = panes.map { if (it === focused) chosen else it }
-        }
+        if (strip.isNotEmpty() && chosen !in panes) replace(Cell.Files(tab), Cell.Files(chosen))
         current = index
+        focusedShell = null
     }
 
-    fun toggleSplit() {
-        if (panes.isNotEmpty()) {
-            panes = emptyList()
-            return
-        }
+    private fun columnOf(cell: Cell) = strip.indexOfFirst { cell in it.cells }
+
+    private fun replace(old: Cell, new: Cell) {
+        val column = strip.getOrNull(columnOf(old)) ?: return
+        column.cells[column.cells.indexOf(old)] = new
+    }
+
+    /** Puts [cell] below the focused pane, or in a new column to its right. */
+    private fun place(cell: Cell, down: Boolean) {
+        if (strip.isEmpty()) strip.add(PaneColumn(Cell.Files(tab)))
+        val at = columnOf(focused).takeIf { it >= 0 } ?: strip.lastIndex
+        val column = strip[at]
+        if (down && column.cells.size < MAX_STACK) column.cells.add(column.cells.indexOf(focused) + 1, cell)
+        else strip.add(at + 1, PaneColumn(cell))
+    }
+
+    /** A second look at the current folder, beside or below it. */
+    fun split(down: Boolean) {
         val first = tab
-        val second = tabs.firstOrNull { it !== first } ?: Tab(nextTab++, first.sortKey, first.ascending).also {
-            it.path = first.path
-            tabs.add(it)
-            load(it)
+        val second = Tab(nextTab++, first.sortKey, first.ascending)
+        second.path = first.path
+        tabs.add(second)
+        load(second)
+        place(Cell.Files(second), down)
+        focus(second)
+    }
+
+    /** Back to one pane. Tabs stay open and shells keep running. */
+    fun unsplit() {
+        strip.clear()
+        focusedShell = null
+    }
+
+    private fun remove(cell: Cell) {
+        val at = columnOf(cell)
+        if (at < 0) return
+        strip[at].cells.remove(cell)
+        if (strip[at].cells.isEmpty()) strip.removeAt(at)
+        if (cell == focusedShell?.let { Cell.Terminal(it) }) focusedShell = null
+        // One files pane by itself is not a split.
+        val left = strip.singleOrNull()?.cells?.singleOrNull()
+        if (left is Cell.Files) {
+            current = tabs.indexOf(left.tab).coerceAtLeast(0)
+            strip.clear()
         }
-        panes = listOf(first, second)
+    }
+
+    fun closePane(cell: Cell) {
+        when (cell) {
+            is Cell.Files -> closeTab(tabs.indexOf(cell.tab))
+            is Cell.Terminal -> {
+                Terminals.close(cell.shell)
+                remove(cell)
+            }
+        }
+    }
+
+    /** Moves the pane's column one place left or right. */
+    fun move(cell: Cell, by: Int) {
+        val at = columnOf(cell)
+        val to = at + by
+        if (at < 0 || to !in strip.indices) return
+        strip.add(to, strip.removeAt(at))
     }
 
     fun newTab() {
@@ -362,20 +441,23 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeTab(index: Int) {
-        if (tabs.size == 1) return
+        if (tabs.size == 1 || index !in tabs.indices) return
         val focused = tab
         val removed = tabs.removeAt(index)
         removed.loader?.cancel()
         var next = if (removed === focused) tabs[(index - 1).coerceAtLeast(0)] else focused
-        if (removed in panes) {
-            val other = panes.first { it !== removed }
-            val replacement = tabs.firstOrNull { it !== other }
-            panes = if (replacement == null) emptyList() else panes.map { if (it === removed) replacement else it }
-            next = if (removed === focused) replacement ?: other else focused
-        } else if (panes.isNotEmpty() && next !in panes) {
-            next = panes.first()
-        }
         current = tabs.indexOf(next)
+        val cell = Cell.Files(removed)
+        if (columnOf(cell) < 0) return
+        val other = panes.firstOrNull { it !== removed }
+        if (other == null) {
+            // The only files pane: another tab takes its place.
+            replace(cell, Cell.Files(next))
+        } else {
+            if (removed === focused) next = other
+            current = tabs.indexOf(next)
+            remove(cell)
+        }
     }
 
     /** A [quiet] load follows a change on disk and shows no progress bar. */
@@ -631,6 +713,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         watchOpenFolders()
+        watchShells()
         // Each item carries its own expiry, set when it was thrown away.
         viewModelScope.launch { runCatching { Storage.cleanTrash(app) } }
     }

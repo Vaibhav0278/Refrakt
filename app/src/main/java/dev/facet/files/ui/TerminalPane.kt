@@ -6,33 +6,18 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -51,7 +38,7 @@ import com.termux.terminal.KeyHandler
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
-import dev.facet.files.FilesViewModel
+import dev.facet.files.term.Shell
 import dev.facet.files.term.Terminals
 import kotlin.math.roundToInt
 
@@ -76,6 +63,12 @@ private class ViewClient(
     fun showKeyboard() {
         view.requestFocus()
         view.context.getSystemService(InputMethodManager::class.java).showSoftInput(view, 0)
+    }
+
+    fun hideKeyboard() {
+        if (!view.hasFocus()) return
+        view.clearFocus()
+        view.context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
     }
 
     override fun onScale(scale: Float): Float {
@@ -136,76 +129,67 @@ private val extraKeys = listOf(
     ),
 )
 
-/** The shells opened from folders, with the keys that phone keyboards lack. */
+/** One shell, with the keys that phone keyboards lack while it is focused. */
 @Composable
-fun TerminalScreen(model: FilesViewModel) {
+fun TerminalPane(shell: Shell, focused: Boolean, onTouching: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = rememberHaptics()
     val modifiers = remember { Modifiers() }
     val prefs = remember { context.getSharedPreferences("facet", Context.MODE_PRIVATE) }
     var font by remember { mutableStateOf(prefs.getInt("terminalFont", DEFAULT_FONT)) }
-    var client by remember { mutableStateOf<ViewClient?>(null) }
-    val current = Terminals.current
+    var shown by remember { mutableStateOf<ViewClient?>(null) }
 
-    fun leave() {
-        model.overlay = null
-        // Commands may have changed what is on screen.
-        model.refresh()
+    // The keyboard goes away with the focus.
+    LaunchedEffect(focused, shown) {
+        val client = shown ?: return@LaunchedEffect
+        if (focused) client.showKeyboard() else client.hideKeyboard()
     }
-    BackHandler(onBack = ::leave)
-    // The last shell exited or was closed.
-    LaunchedEffect(Terminals.shells.isEmpty()) { if (Terminals.shells.isEmpty()) leave() }
-    DisposableEffect(Unit) { onDispose { Terminals.view = null } }
 
-    Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to files", ::leave)
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                    Terminals.shells.forEach { shell ->
-                        FilterChip(
-                            selected = shell === current,
-                            onClick = {
-                                haptics.tap()
-                                Terminals.current = shell
-                            },
-                            label = { Text("Shell ${shell.number}") },
-                            modifier = Modifier.padding(end = 6.dp),
-                        )
+    Column(modifier) {
+        AndroidView(
+            factory = { viewContext ->
+                TerminalView(viewContext, null).apply {
+                    val created = ViewClient(this, modifiers) { bigger ->
+                        font = (font + if (bigger) 1 else -1).coerceIn(MIN_FONT, MAX_FONT)
+                        prefs.edit().putInt("terminalFont", font).apply()
                     }
+                    setTerminalViewClient(created)
+                    // The size must be set first: it creates what draws the text.
+                    setTextSize(with(density) { font.sp.toPx() }.roundToInt())
+                    setTypeface(Typeface.MONOSPACE)
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    attachSession(shell.session)
+                    Terminals.views[shell.session] = this
+                    post { shown = created }
                 }
-                ActionIcon(Icons.Rounded.Add, "New shell") { model.openTerminal(context, model.tab.path) }
-                ActionIcon(Icons.Rounded.ContentPaste, "Paste", Terminals::paste)
-                ActionIcon(Icons.Rounded.Close, "Close shell") { Terminals.current?.let(Terminals::close) }
-            }
-            AndroidView(
-                factory = { viewContext ->
-                    TerminalView(viewContext, null).apply {
-                        val created = ViewClient(this, modifiers) { bigger ->
-                            font = (font + if (bigger) 1 else -1).coerceIn(MIN_FONT, MAX_FONT)
-                            prefs.edit().putInt("terminalFont", font).apply()
+            },
+            update = { view ->
+                view.setTextSize(with(density) { font.sp.toPx() }.roundToInt())
+                view.onScreenUpdated()
+            },
+            onRelease = { view -> Terminals.views.remove(shell.session, view) },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                // Dragging inside the terminal selects and scrolls; it must not move the panes.
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        onTouching(true)
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            onTouching(false)
                         }
-                        setTerminalViewClient(created)
-                        // The size must be set first: it creates what draws the text.
-                        setTextSize(with(density) { font.sp.toPx() }.roundToInt())
-                        setTypeface(Typeface.MONOSPACE)
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        isFocusable = true
-                        isFocusableInTouchMode = true
-                        keepScreenOn = false
-                        Terminals.view = this
-                        client = created
-                        post { created.showKeyboard() }
                     }
                 },
-                update = { view ->
-                    view.setTextSize(with(density) { font.sp.toPx() }.roundToInt())
-                    // Attaching again is ignored if this shell is already attached.
-                    current?.let { if (view.attachSession(it.session)) view.onScreenUpdated() }
-                },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
+        )
+        if (focused) {
             extraKeys.forEach { row ->
                 Row(Modifier.fillMaxWidth()) {
                     row.forEach { key ->
@@ -213,16 +197,21 @@ fun TerminalScreen(model: FilesViewModel) {
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(40.dp)
+                                .height(34.dp)
                                 .background(if (down) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                                 .clickable {
                                     haptics.tap()
-                                    press(key, Terminals.view, modifiers)
-                                    client?.showKeyboard()
+                                    press(key, Terminals.views[shell.session], modifiers)
+                                    shown?.showKeyboard()
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(key.label, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                key.label,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }

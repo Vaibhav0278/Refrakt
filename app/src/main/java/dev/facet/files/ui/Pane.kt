@@ -3,10 +3,7 @@ package dev.facet.files.ui
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,9 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -40,17 +34,13 @@ import dev.facet.files.Tab
 import dev.facet.files.core.Entry
 import dev.facet.files.storage.Storage
 
-/** One tab's contents. In split view two of these are on screen. */
+/** One tab's contents. Split view has several of these on screen. */
 @Composable
 fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
     val drag = LocalDragAndDrop.current
     val context = LocalContext.current
     val haptics = rememberHaptics()
     val path = tab.path
-    val outline =
-        if (model.panes.isEmpty()) Modifier
-        else Modifier.border(2.dp, if (model.tab === tab) MaterialTheme.colorScheme.primary else Color.Transparent)
-
     LaunchedEffect(tab, tab.highlight, tab.entries) {
         // The tree does its own scrolling.
         if (!tab.scrollPending || model.tree) return@LaunchedEffect
@@ -64,15 +54,7 @@ fun Pane(model: FilesViewModel, tab: Tab, modifier: Modifier = Modifier) {
 
     Column(
         modifier
-            .then(outline)
             .dropTarget(path, pane = tab)
-            // Touching a pane makes it the one the toolbar acts on, before the touch is handled.
-            .pointerInput(tab) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    model.focus(tab)
-                }
-            },
     ) {
         if (path != null) Breadcrumbs(model, path)
         if (tab.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
